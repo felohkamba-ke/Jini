@@ -1,0 +1,227 @@
+// Model adapters. Jini speaks one internal message format and each adapter translates it.
+// The AI is replaceable: switching provider never changes your data, tools or Log.
+//
+// Internal messages:
+//   { role: 'system' | 'user' | 'assistant' | 'tool', content, toolCalls?, toolCallId?, name?, data?, ok? }
+//   toolCalls: [{ id, name, args }]
+// Every adapter implements: async chat({ messages, tools, signal }) -> { content, toolCalls }
+
+import { formatResult } from './format.js';
+
+export const PROVIDERS = {
+  offline: { label: 'Offline (no AI, built-in commands)', needsKey: false },
+  ollama: { label: 'Ollama on your network', baseUrl: 'http://localhost:11434/v1', needsKey: false },
+  lmstudio: { label: 'LM Studio on your network', baseUrl: 'http://localhost:1234/v1', needsKey: false },
+  openrouter: { label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', needsKey: true },
+  groq: { label: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', needsKey: true },
+  openai: { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', needsKey: true },
+  anthropic: { label: 'Anthropic (Claude)', baseUrl: 'https://api.anthropic.com/v1', needsKey: true },
+  custom: { label: 'Other (OpenAI-compatible address)', baseUrl: '', needsKey: false },
+};
+
+async function postJson(url, headers, body, signal, fetchImpl) {
+  const res = await fetchImpl(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const text = await res.text();
+  let json;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  if (!res.ok) {
+    const msg = json?.error?.message || json?.message || text.slice(0, 200) || res.statusText;
+    throw new Error(`Model service said ${res.status}: ${msg}`);
+  }
+  if (!json) throw new Error('Model service sent something that is not JSON.');
+  return json;
+}
+
+function parseArgs(raw) {
+  if (raw && typeof raw === 'object') return raw;
+  try {
+    return JSON.parse(raw || '{}');
+  } catch {
+    return {};
+  }
+}
+
+export class OpenAICompatible {
+  constructor({ baseUrl, apiKey = '', model, fetchImpl = (...a) => globalThis.fetch(...a) }) {
+    if (!baseUrl) throw new Error('Add the model service address in Settings.');
+    if (!model) throw new Error('Add a model name in Settings.');
+    Object.assign(this, { baseUrl: baseUrl.replace(/\/+$/, ''), apiKey, model, fetchImpl });
+  }
+
+  toWire(messages) {
+    return messages.map((m) => {
+      if (m.role === 'tool') return { role: 'tool', tool_call_id: m.toolCallId, content: m.content };
+      if (m.role === 'assistant' && m.toolCalls?.length) {
+        return {
+          role: 'assistant',
+          content: m.content || null,
+          tool_calls: m.toolCalls.map((c) => ({
+            id: c.id,
+            type: 'function',
+            function: { name: c.name, arguments: JSON.stringify(c.args || {}) },
+          })),
+        };
+      }
+      return { role: m.role, content: m.content };
+    });
+  }
+
+  async chat({ messages, tools, signal }) {
+    const body = {
+      model: this.model,
+      messages: this.toWire(messages),
+      ...(tools?.length
+        ? { tools: tools.map((t) => ({ type: 'function', function: t })), tool_choice: 'auto' }
+        : {}),
+    };
+    const headers = this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {};
+    const json = await postJson(`${this.baseUrl}/chat/completions`, headers, body, signal, this.fetchImpl);
+    const msg = json.choices?.[0]?.message;
+    if (!msg) throw new Error('Model service sent no answer.');
+    return {
+      content: msg.content || '',
+      toolCalls: (msg.tool_calls || []).map((c, i) => ({
+        id: c.id || `call_${i}`,
+        name: c.function?.name,
+        args: parseArgs(c.function?.arguments),
+      })),
+    };
+  }
+}
+
+export class AnthropicModel {
+  constructor({ baseUrl = PROVIDERS.anthropic.baseUrl, apiKey, model, fetchImpl = (...a) => globalThis.fetch(...a) }) {
+    if (!apiKey) throw new Error('Add your Anthropic key in Settings.');
+    if (!model) throw new Error('Add a model name in Settings.');
+    Object.assign(this, { baseUrl: baseUrl.replace(/\/+$/, ''), apiKey, model, fetchImpl });
+  }
+
+  toWire(messages) {
+    const system = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+    const out = [];
+    for (const m of messages) {
+      if (m.role === 'system') continue;
+      if (m.role === 'tool') {
+        const block = { type: 'tool_result', tool_use_id: m.toolCallId, content: m.content };
+        const last = out[out.length - 1];
+        if (last && last.role === 'user' && Array.isArray(last.content) && last.content[0]?.type === 'tool_result') {
+          last.content.push(block);
+        } else out.push({ role: 'user', content: [block] });
+      } else if (m.role === 'assistant' && m.toolCalls?.length) {
+        const blocks = [];
+        if (m.content) blocks.push({ type: 'text', text: m.content });
+        for (const c of m.toolCalls) blocks.push({ type: 'tool_use', id: c.id, name: c.name, input: c.args || {} });
+        out.push({ role: 'assistant', content: blocks });
+      } else {
+        out.push({ role: m.role, content: m.content });
+      }
+    }
+    return { system, messages: out };
+  }
+
+  async chat({ messages, tools, signal }) {
+    const { system, messages: wire } = this.toWire(messages);
+    const body = {
+      model: this.model,
+      max_tokens: 2048,
+      system,
+      messages: wire,
+      ...(tools?.length
+        ? { tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })) }
+        : {}),
+    };
+    const headers = {
+      'x-api-key': this.apiKey,
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true',
+    };
+    const json = await postJson(`${this.baseUrl}/messages`, headers, body, signal, this.fetchImpl);
+    const blocks = json.content || [];
+    return {
+      content: blocks.filter((b) => b.type === 'text').map((b) => b.text).join(''),
+      toolCalls: blocks
+        .filter((b) => b.type === 'tool_use')
+        .map((b) => ({ id: b.id, name: b.name, args: b.input || {} })),
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Offline mode: no AI at all. A small command reader that works with no internet and no key.
+// It is deliberately plain. It is the floor Jini always has, and it makes the whole
+// pipeline (gate, journal, undo) testable without any model.
+// ---------------------------------------------------------------------------------------
+
+export const OFFLINE_HELP = [
+  'I am in offline mode, so I understand these commands:',
+  '• remember <fact>   • what do you remember about <topic>',
+  '• note: <text>   • find notes <words>',
+  '• task: <title>   • list tasks   • done <words from title>',
+  '• calc <sum>   • what time is it   • /morning-brief',
+  'Add a model in Settings for open-ended help.',
+].join('\n');
+
+export class OfflineModel {
+  async chat({ messages }) {
+    const lastUser = [...messages].map((m, i) => ({ m, i })).reverse().find((x) => x.m.role === 'user');
+    const after = lastUser ? messages.slice(lastUser.i + 1) : [];
+    const toolMsgs = after.filter((m) => m.role === 'tool');
+    if (toolMsgs.length) {
+      const text = toolMsgs
+        .map((m) => (m.ok === false ? formatResult(m.name, { error: m.content }) : formatResult(m.name, m.data)))
+        .join('\n\n');
+      return { content: text, toolCalls: [] };
+    }
+    return this.plan(lastUser?.m.content || '');
+  }
+
+  plan(input) {
+    const text = input.trim();
+    const call = (name, args = {}) => ({ id: `off_${name}`, name, args });
+    const reply = (...calls) => ({ content: '', toolCalls: calls });
+    const say = (content) => ({ content, toolCalls: [] });
+    let m;
+
+    if (/^\/?(morning[- ]?brief|brief|good morning)\b/i.test(text)) {
+      return reply(call('time_now'), call('task_list', { status: 'open' }));
+    }
+    if ((m = text.match(/^remember(?:\s+that)?[:\s]+([\s\S]+)$/i))) return reply(call('remember', { text: m[1].trim() }));
+    if ((m = text.match(/^(?:what do you (?:know|remember)(?: about)?|recall|search memory(?: for)?)[:\s]*([\s\S]*)$/i))) {
+      return reply(call('recall', { query: m[1].trim() }));
+    }
+    if ((m = text.match(/^forget\s+(\S+)$/i))) return reply(call('forget', { id: m[1] }));
+    if ((m = text.match(/^(?:find|search) notes?(?: for)?[:\s]+([\s\S]+)$/i))) return reply(call('note_search', { query: m[1].trim() }));
+    if ((m = text.match(/^note[:\s]+([\s\S]+)$/i))) {
+      const body = m[1].trim();
+      return reply(call('note_add', { title: body.split('\n')[0].slice(0, 48), body }));
+    }
+    if (/^(?:list|show)(?: my)?(?: open)? tasks?$/i.test(text)) return reply(call('task_list', { status: 'open' }));
+    if ((m = text.match(/^(?:done|complete|finish)(?: task)?[:\s]+([\s\S]+)$/i))) return reply(call('task_done', { title: m[1].trim() }));
+    if ((m = text.match(/^(?:add )?(?:task|todo)[:\s]+([\s\S]+)$/i))) return reply(call('task_add', { title: m[1].trim() }));
+    if ((m = text.match(/^(?:calc(?:ulate)?|what(?:'s| is))[:\s]+([\s\S]+)$/i)) && /\d/.test(m[1]) && /^[\d\s+\-*/%^().,×÷a-z]+$/i.test(m[1])) {
+      return reply(call('calc', { expression: m[1].replace(/\?+$/, '').trim() }));
+    }
+    if (/^[\d\s+\-*/%^().,×÷]+$/.test(text) && /\d/.test(text) && /[+\-*/%^×÷]/.test(text)) {
+      return reply(call('calc', { expression: text }));
+    }
+    if (text.split(/\s+/).length <= 8 && /\b(time|date|today)\b/i.test(text)) return reply(call('time_now'));
+    return say(OFFLINE_HELP);
+  }
+}
+
+export function createModel(config, fetchImpl) {
+  const { provider = 'offline', baseUrl, apiKey, model } = config || {};
+  if (provider === 'offline') return new OfflineModel();
+  if (provider === 'anthropic') return new AnthropicModel({ baseUrl: baseUrl || undefined, apiKey, model, fetchImpl });
+  const url = baseUrl || PROVIDERS[provider]?.baseUrl;
+  return new OpenAICompatible({ baseUrl: url, apiKey, model, fetchImpl });
+}

@@ -1,0 +1,101 @@
+:root{
+  --paper:#e9eff3; --sheet:#f7fafb; --grid:#c9d8e2; --ink:#14304a; --ink-2:#4d6578;
+  --go:#0b7a6e; --stop:#b3261e; --ask:#f2b705; --line:#14304a;
+  --bar:3.6rem;
+  font-family:"Bahnschrift","DIN Alternate","Segoe UI",system-ui,sans-serif;
+  color:var(--ink); background:var(--paper); line-height:1.45;
+}
+@media (prefers-color-scheme:dark){
+  :root{--paper:#0e2236; --sheet:#14304a; --grid:#24465f; --ink:#e4edf3; --ink-2:#9db4c5; --line:#6f93ad; --go:#4fd1bd; --stop:#ff8a80;}
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{
+  background-color:var(--paper);
+  background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);
+  background-size:24px 24px; background-position:-1px -1px;
+  display:flex;flex-direction:column;
+  padding-top:env(safe-area-inset-top);
+}
+.top{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.6rem 1rem;background:var(--ink);color:var(--paper)}
+.top h1{margin:0;font-size:1.35rem;letter-spacing:.02em;font-weight:700}
+.seal{font:inherit;font-size:.8rem;border:1.5px solid currentColor;background:transparent;color:inherit;padding:.25rem .6rem;border-radius:2px;cursor:pointer}
+.seal.ok{color:#7ff0dc}.seal.bad{color:#ffb4ab;border-style:dashed}
+main{flex:1;overflow:auto;padding:1rem 1rem calc(var(--bar) + 1rem + env(safe-area-inset-bottom));max-width:44rem;width:100%;margin:0 auto}
+h2{font-size:1.1rem;margin:1.4rem 0 .5rem}
+h2:first-child{margin-top:0}
+p{margin:.3rem 0}
+.muted{color:var(--ink-2);font-size:.9rem}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--ask);outline-offset:2px}
+
+.tabs{position:fixed;inset:auto 0 0 0;display:grid;grid-template-columns:repeat(5,1fr);background:var(--sheet);border-top:2px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+.tabs button{min-height:var(--bar);border:0;background:none;font-size:.9rem;position:relative}
+.tabs button[aria-current=page]{font-weight:700}
+.tabs button[aria-current=page]::before{content:"";position:absolute;top:-2px;left:20%;right:20%;height:4px;background:var(--ink)}
+
+/* chat */
+.thread{display:flex;flex-direction:column;gap:.7rem}
+.said{max-width:88%;padding:.55rem .75rem;border:1.5px solid var(--line);background:var(--sheet);white-space:pre-wrap;overflow-wrap:anywhere}
+.said.me{align-self:flex-end;background:var(--ink);color:var(--paper)}
+.said.err{border-color:var(--stop)}
+.composer{position:fixed;left:0;right:0;bottom:calc(var(--bar) + env(safe-area-inset-bottom));display:flex;gap:.5rem;max-width:44rem;margin:0 auto;padding:.6rem 1rem;background:var(--paper);border-top:1.5px solid var(--line)}
+.thread{padding-bottom:4.5rem}
+.composer input{flex:1;min-width:0;padding:.7rem .8rem;border:2px solid var(--line);background:var(--sheet);border-radius:0}
+.btn{padding:.65rem 1rem;border:2px solid var(--line);background:var(--ink);color:var(--paper);border-radius:0;font-weight:600}
+.btn.quiet{background:var(--sheet);color:var(--ink)}
+.btn.small{padding:.3rem .6rem;font-size:.85rem}
+.btn.danger{background:var(--sheet);color:var(--stop);border-color:var(--stop)}
+.btn:disabled{opacity:.5;cursor:default}
+.hint{margin-top:1.2rem}
+.hint li{margin:.15rem 0}
+.hint code,.said code{background:var(--grid);padding:0 .25rem}
+
+/* job cards: each action is a small work order */
+.job{border:1.5px solid var(--line);background:var(--sheet);display:grid;grid-template-columns:.55rem 1fr;margin:.45rem 0}
+.job::before{content:"";background:var(--ink-2)}
+.job.write::before{background:var(--ask)}
+.job.external::before{background:var(--stop)}
+.job.read::before{background:var(--go)}
+.job .body{padding:.5rem .7rem}
+.job .head{display:flex;justify-content:space-between;gap:.5rem;font-size:.85rem;color:var(--ink-2)}
+.job .what{font-weight:600;overflow-wrap:anywhere}
+.stamp{display:inline-block;border:1.5px solid currentColor;padding:0 .35rem;font-size:.78rem;font-weight:700;transform:rotate(-2deg)}
+.stamp.go{color:var(--go)}.stamp.no{color:var(--stop)}.stamp.undone{color:var(--ink-2);text-decoration:line-through}
+.job .row{display:flex;gap:.5rem;align-items:center;margin-top:.35rem;flex-wrap:wrap}
+details summary{cursor:pointer;color:var(--ink-2);font-size:.85rem}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:.3rem 0 0;font-size:.8rem}
+
+/* lists, forms */
+.list{list-style:none;margin:0;padding:0}
+.list li{display:flex;gap:.6rem;justify-content:space-between;align-items:flex-start;padding:.55rem .1rem;border-bottom:1px dashed var(--line)}
+.list .t{overflow-wrap:anywhere}
+.list .done{text-decoration:line-through;color:var(--ink-2)}
+.seg{display:flex;border:2px solid var(--line);margin-bottom:.8rem}
+.seg button{flex:1;padding:.5rem;border:0;background:var(--sheet)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
+.form{display:grid;gap:.6rem}
+label{display:grid;gap:.2rem;font-size:.9rem}
+input,select,textarea{padding:.55rem .6rem;border:2px solid var(--line);background:var(--sheet);border-radius:0;width:100%}
+.inline{display:flex;gap:.5rem}.inline input{flex:1}
+.card{border:1.5px solid var(--line);background:var(--sheet);padding:.7rem .8rem;margin:.5rem 0}
+.note{border-left:5px solid var(--ask);padding:.4rem .7rem;background:var(--sheet);margin:.6rem 0;font-size:.92rem}
+
+/* approval work order */
+dialog{border:3px solid var(--ink);padding:0;background:var(--sheet);color:var(--ink);width:min(26rem,calc(100% - 2rem))}
+dialog::backdrop{background:rgba(10,25,40,.62)}
+.order{padding:1rem}
+.order h2{margin:.2rem 0 .3rem;font-size:1.2rem}
+.order-risk{margin:0;font-size:.85rem;font-weight:700;color:var(--ink-2)}
+.order-risk.external{color:var(--stop)}
+dl{margin:.6rem 0;display:grid;grid-template-columns:auto 1fr;gap:.2rem .7rem;font-size:.9rem}
+dt{color:var(--ink-2)}dd{margin:0;overflow-wrap:anywhere}
+.order-actions{display:grid;gap:.5rem;margin-top:.8rem}
+.order-actions button{padding:.75rem;border:2px solid var(--line);background:var(--sheet);font-weight:600}
+.order-actions .yes{background:var(--ink);color:var(--paper)}
+.order-actions .no{color:var(--stop);border-color:var(--stop)}
+@media (prefers-reduced-motion:no-preference){
+  dialog[open]{animation:drop .16s ease-out}
+  @keyframes drop{from{transform:translateY(.6rem);opacity:0}}
+}

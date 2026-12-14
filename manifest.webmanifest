@@ -1,0 +1,13 @@
+{
+  "name": "Jini",
+  "short_name": "Jini",
+  "description": "A private assistant that shows its work, asks before it acts, and can undo.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#e9eff3",
+  "theme_color": "#14304a",
+  "icons": [
+    { "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

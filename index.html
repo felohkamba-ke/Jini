@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14304a">
+<title>Jini</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <h1>Jini</h1>
+  <button id="seal" class="seal" type="button" title="Check that the Log has not been changed">Log not checked</button>
+</header>
+<main id="main"></main>
+<nav class="tabs" id="tabs" aria-label="Sections">
+  <button data-tab="talk" aria-current="page">Talk</button>
+  <button data-tab="log">Log</button>
+  <button data-tab="things">Things</button>
+  <button data-tab="skills">Skills</button>
+  <button data-tab="settings">Settings</button>
+</nav>
+<dialog id="approve" aria-labelledby="ap-title">
+  <form method="dialog" class="order">
+    <p class="order-risk" id="ap-risk"></p>
+    <h2 id="ap-title"></h2>
+    <p id="ap-why"></p>
+    <dl id="ap-args"></dl>
+    <div class="order-actions">
+      <button value="once" class="yes">Allow once</button>
+      <button value="always" class="alt" id="ap-always">Always allow this</button>
+      <button value="deny" class="no">Deny</button>
+    </div>
+  </form>
+</dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>
