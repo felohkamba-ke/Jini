@@ -25,7 +25,7 @@ Risk levels: `read`, `write`, `external`. Modes: `strict` (ask for everything), 
 Write tools return an undo descriptor (`remove`, `restore`, `update`). It is stored in the Log entry, applied by the toolbox, and recorded as `tool.undo`.
 
 ## Vault
-`exportVault` → JSON `{format, kdf, iterations, salt, iv, data}`; AES-256-GCM, key from PBKDF2-SHA256. `secret:` keys are excluded by default and kept on import. A wrong passphrase and a changed file give the same error by design.
+`exportVault` → JSON `{format, version, kdf:{name, iterations, salt}, cipher, iv, data}`; AES-256-GCM, key from PBKDF2-SHA256. `secret:` keys are excluded by default and kept on import. A wrong passphrase and a changed file give the same error by design.
 
 ## Models
 All adapters take internal messages and return `{content, toolCalls}`. Add a provider by implementing `chat({messages, tools, signal})`.
