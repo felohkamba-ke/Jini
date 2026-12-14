@@ -3,6 +3,20 @@
 
 const tokenize = (s) => String(s).toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
 
+const grams = (w) => {
+  const p = `  ${w} `;
+  const out = new Set();
+  for (let i = 0; i + 3 <= p.length; i++) out.add(p.slice(i, i + 3));
+  return out;
+};
+function similar(a, b) {
+  if (Math.abs(a.length - b.length) > 3) return 0;
+  const A = grams(a), B = grams(b);
+  let hit = 0;
+  for (const g of A) if (B.has(g)) hit++;
+  return hit / (A.size + B.size - hit);
+}
+
 export function rank(items, query, textOf, limit = 5) {
   const words = [...new Set(tokenize(query).filter((w) => w.length > 1))];
   if (!words.length) return [];
@@ -20,6 +34,11 @@ export function rank(items, query, textOf, limit = 5) {
         if (tf > 0) score += (1 + Math.log(tf)) * idf;
         else if (toks.some((t) => t.startsWith(w) || (t.length > 2 && w.startsWith(t)))) {
           score += 0.3 * idf;
+        } else if (w.length >= 4) {
+          // Typos: "brkae" still finds "brake".
+          let best = 0;
+          for (const t of new Set(toks)) if (t.length >= 4) best = Math.max(best, similar(w, t));
+          if (best >= 0.4) score += 0.25 * best * idf;
         }
       }
       return { item, score };

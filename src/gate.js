@@ -15,8 +15,9 @@ export const MODES = {
 };
 
 export class Gate {
-  constructor({ mode = 'ask', allow = [], askOwner = null } = {}) {
+  constructor({ mode = 'ask', allow = [], askOwner = null, rules = null, countToday = async () => 0, now = () => new Date() } = {}) {
     if (!MODES[mode]) throw new Error(`Unknown approval mode "${mode}".`);
+    Object.assign(this, { rules, countToday, now });
     this.mode = mode;
     this.allow = new Set(allow);
     this.askOwner = askOwner; // async ({tool, args}) => 'once' | 'always' | 'deny'
@@ -40,10 +41,15 @@ export class Gate {
   }
 
   async check(tool, args) {
-    if (!this.needsAsk(tool)) return { allowed: true, how: 'auto' };
+    const verdict = this.rules
+      ? await this.rules.evaluate({ tool, args, now: this.now(), countToday: this.countToday })
+      : { action: 'allow' };
+    if (verdict.action === 'deny') return { allowed: false, how: 'rule', reason: verdict.reason };
+    const forced = verdict.action === 'ask';
+    if (!forced && !this.needsAsk(tool)) return { allowed: true, how: 'auto' };
     if (typeof this.askOwner !== 'function') return { allowed: false, how: 'no-owner' };
-    const answer = await this.askOwner({ tool, args });
-    if (answer === 'always' && tool.risk !== 'external') {
+    const answer = await this.askOwner({ tool, args, reason: verdict.reason });
+    if (answer === 'always' && tool.risk !== 'external' && !forced) {
       this.allow.add(tool.name);
       return { allowed: true, how: 'always' };
     }

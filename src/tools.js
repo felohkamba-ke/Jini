@@ -41,9 +41,18 @@ export function checkFetchUrl(raw) {
 }
 
 export class Toolbox {
-  constructor(tools, collections) {
+  constructor(tools, collections, store = null) {
     this.tools = new Map(tools.map((t) => [t.name, t]));
     this.collections = collections;
+    this.store = store;
+  }
+
+  add(tools) {
+    for (const t of tools) if (!this.tools.has(t.name) || this.tools.get(t.name).source) this.tools.set(t.name, t);
+  }
+
+  removeSource(source) {
+    for (const [k, t] of this.tools) if (t.source === source) this.tools.delete(k);
   }
 
   get(name) {
@@ -64,6 +73,8 @@ export class Toolbox {
   }
 
   async applyUndo(undo) {
+    if (undo.op === 'kv-set') return this.store.set(undo.key, undo.value);
+    if (undo.op === 'kv-delete') return this.store.delete(undo.key);
     const coll = this.collections[undo.coll];
     if (!coll) throw new Error('Cannot undo: unknown collection.');
     if (undo.op === 'remove') await coll.remove(undo.id);
@@ -73,7 +84,7 @@ export class Toolbox {
   }
 }
 
-export function buildTools({ memory, notes, tasks, fetchImpl, now = () => new Date() }) {
+export function buildTools({ memory, notes, tasks, fetchImpl, now = () => new Date(), store = null, extra = [] }) {
   const doFetch = fetchImpl || ((...a) => globalThis.fetch(...a));
 
   const tools = [
@@ -83,12 +94,30 @@ export function buildTools({ memory, notes, tasks, fetchImpl, now = () => new Da
       risk: 'write',
       parameters: {
         type: 'object',
-        properties: { text: str('The fact, as a clear sentence.'), tags: { type: 'array', items: { type: 'string' } } },
+        properties: {
+          text: str('The fact, as a clear sentence.'),
+          tags: { type: 'array', items: { type: 'string' } },
+          expires_in_days: { type: 'number', description: 'Forget automatically after this many days (for temporary facts).' },
+        },
         required: ['text'],
       },
-      async run({ text, tags = [] }) {
-        const item = await memory.add({ text: clip(text, 2000), tags: tags.map(String).slice(0, 8) });
-        return { result: { id: item.id, text: item.text }, undo: { op: 'remove', coll: 'memory', id: item.id } };
+      async run({ text, tags = [], expires_in_days }) {
+        const expires = expires_in_days > 0 ? new Date(now().getTime() + expires_in_days * 86_400_000).toISOString() : null;
+        const item = await memory.add({ text: clip(text, 2000), tags: tags.map(String).slice(0, 8), source: 'jini', ...(expires ? { expires } : {}) });
+        return { result: { id: item.id, text: item.text, ...(expires ? { expires } : {}) }, undo: { op: 'remove', coll: 'memory', id: item.id } };
+      },
+    },
+    {
+      name: 'correct_memory',
+      description: 'Fix a memory that is wrong or out of date. The old wording is kept in its history.',
+      risk: 'write',
+      parameters: { type: 'object', properties: { id: str('The memory id.'), text: str('The corrected fact.') }, required: ['id', 'text'] },
+      async run({ id, text }) {
+        const old = await memory.get(id);
+        if (!old) throw new Error(`No memory with id ${id}.`);
+        const history = [...(old.history || []), { text: old.text, changed: now().toISOString() }].slice(-5);
+        const item = await memory.update(id, { text: clip(text, 2000), history });
+        return { result: { id, text: item.text, was: old.text }, undo: { op: 'restore', coll: 'memory', item: old } };
       },
     },
     {
@@ -97,10 +126,10 @@ export function buildTools({ memory, notes, tasks, fetchImpl, now = () => new Da
       risk: 'read',
       parameters: { type: 'object', properties: { query: str('What to look for.'), limit: { type: 'number' } } },
       async run({ query = '', limit = 5 }) {
-        const all = await memory.all();
+        const all = (await memory.all()).filter((m) => !m.expires || new Date(m.expires) > now());
         const n = Math.min(Math.max(1, limit), 20);
         const hits = query.trim() ? rank(all, query, (m) => m.text + ' ' + (m.tags || []).join(' '), n) : all.slice(0, n);
-        return { result: hits.map(({ id, text, tags, created }) => ({ id, text, tags, created })) };
+        return { result: hits.map(({ id, text, tags, created, expires }) => ({ id, text, tags, created, ...(expires ? { expires } : {}) })) };
       },
     },
     {
@@ -227,5 +256,5 @@ export function buildTools({ memory, notes, tasks, fetchImpl, now = () => new Da
     },
   ];
 
-  return new Toolbox(tools, { memory, notes, tasks });
+  return new Toolbox([...tools, ...extra], { memory, notes, tasks }, store);
 }

@@ -28,8 +28,8 @@ function wrapResult(name, body) {
 }
 
 export class Agent {
-  constructor({ model, toolbox, gate, journal, memory, maxSteps = MAX_STEPS, onEvent = () => {}, now = () => new Date() }) {
-    Object.assign(this, { model, toolbox, gate, journal, memory, maxSteps, onEvent, now });
+  constructor({ model, toolbox, gate, journal, memory, maxSteps = MAX_STEPS, onEvent = () => {}, now = () => new Date(), redact = null }) {
+    Object.assign(this, { model, toolbox, gate, journal, memory, maxSteps, onEvent, now, redact });
   }
 
   setModel(model) {
@@ -41,11 +41,15 @@ export class Agent {
   }
 
   // The one door every action goes through, whether it came from the model, a skill or a routine.
-  async callTool(name, args = {}, { source = 'model' } = {}) {
+  async callTool(name, args = {}, { source = 'model', allow = null } = {}) {
     const tool = this.toolbox.get(name);
     if (!tool) {
       await this.journal.append('tool.rejected', { name, source, reason: 'unknown tool' });
       return this.fail(`Unknown tool "${name}".`);
+    }
+    if (allow && !allow(tool)) {
+      await this.journal.append('tool.rejected', { name, args, source, reason: 'not allowed for this specialist' });
+      return this.fail(`This specialist may not use ${name}.`);
     }
     const problem = validateArgs(tool.parameters, args);
     if (problem) {
@@ -58,12 +62,13 @@ export class Agent {
     const decision = await this.gate.check(tool, args);
     await this.journal.append(
       'tool.decision',
-      { ref: proposed.seq, name, allowed: decision.allowed, how: decision.how },
+      { ref: proposed.seq, name, allowed: decision.allowed, how: decision.how, ...(decision.reason ? { reason: decision.reason } : {}) },
       decision.how === 'auto' ? 'policy' : 'owner',
     );
     if (!decision.allowed) {
       this.onEvent({ type: 'denied', seq: proposed.seq, name });
-      return { ok: false, denied: true, data: { denied: true }, content: 'The owner did not allow this action.' };
+      const content = decision.how === 'rule' ? `A rule the owner set blocks this action. ${decision.reason}` : 'The owner did not allow this action.';
+      return { ok: false, denied: true, data: { denied: true, ...(decision.reason ? { reason: decision.reason } : {}) }, content };
     }
 
     try {
@@ -81,7 +86,7 @@ export class Agent {
         ok: true,
         data: out.result,
         seq: entry.seq,
-        content: wrapResult(name, clip(JSON.stringify(out.result), 8000)),
+        content: wrapResult(name, this.redact ? this.redact.text(clip(JSON.stringify(out.result), 8000)) : clip(JSON.stringify(out.result), 8000)),
       };
     } catch (e) {
       await this.journal.append('tool.error', { ref: proposed.seq, name, message: String(e.message || e) });
@@ -100,7 +105,7 @@ export class Agent {
     return { name: entry.data.name };
   }
 
-  async run(userText, { history = [], signal } = {}) {
+  async run(userText, { history = [], signal, onText } = {}) {
     const memories = await this.relevantMemories(userText);
     await this.journal.append('user.msg', { text: clip(userText, 4000) }, 'owner');
     if (memories.length) await this.journal.append('context.used', { memoryIds: memories.map((m) => m.id) });
@@ -115,7 +120,7 @@ export class Agent {
     for (let step = 1; step <= this.maxSteps; step++) {
       let reply;
       try {
-        reply = await this.model.chat({ messages, tools: this.toolbox.schemas(), signal });
+        reply = await this.model.chat({ messages, tools: this.toolbox.schemas(), signal, onText });
       } catch (e) {
         const message = String(e.message || e);
         await this.journal.append('model.error', { message: clip(message, 400) });
@@ -139,7 +144,7 @@ export class Agent {
 
   async relevantMemories(text) {
     try {
-      const all = await this.memory.all();
+      const all = (await this.memory.all()).filter((m) => !m.expires || new Date(m.expires) > this.now());
       if (!all.length) return [];
       const { rank } = await import('./search.js');
       return rank(all, text, (m) => m.text + ' ' + (m.tags || []).join(' '), 5);

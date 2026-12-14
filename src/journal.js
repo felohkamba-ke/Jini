@@ -9,8 +9,9 @@ import { sha256Hex, canonical } from './util.js';
 const KEY = 'journal';
 
 export class Journal {
-  constructor(store) {
+  constructor(store, { redact = null } = {}) {
     this.store = store;
+    this.redact = redact;
     this.entries = null;
     this.queue = Promise.resolve();
   }
@@ -30,7 +31,7 @@ export class Journal {
         ts: new Date().toISOString(),
         kind,
         actor,
-        data,
+        data: this.redact ? this.redact(data) : data,
         prev,
       };
       const hash = await sha256Hex(canonical(body));

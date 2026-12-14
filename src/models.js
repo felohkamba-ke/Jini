@@ -7,6 +7,7 @@
 // Every adapter implements: async chat({ messages, tools, signal }) -> { content, toolCalls }
 
 import { formatResult } from './format.js';
+import { parseSSE } from './sse.js';
 
 export const PROVIDERS = {
   offline: { label: 'Offline (no AI, built-in commands)', needsKey: false },
@@ -39,6 +40,23 @@ async function postJson(url, headers, body, signal, fetchImpl) {
   }
   if (!json) throw new Error('Model service sent something that is not JSON.');
   return json;
+}
+
+async function postStream(url, headers, body, signal, fetchImpl) {
+  const res = await fetchImpl(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify({ ...body, stream: true }),
+    signal,
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    let j;
+    try { j = JSON.parse(text); } catch { j = null; }
+    throw new Error(`Model service said ${res.status}: ${j?.error?.message || j?.message || text.slice(0, 200) || res.statusText}`);
+  }
+  if (!res.body) throw new Error('Model service did not stream.');
+  return res.body;
 }
 
 function parseArgs(raw) {
@@ -75,7 +93,7 @@ export class OpenAICompatible {
     });
   }
 
-  async chat({ messages, tools, signal }) {
+  async chat({ messages, tools, signal, onText }) {
     const body = {
       model: this.model,
       messages: this.toWire(messages),
@@ -84,6 +102,7 @@ export class OpenAICompatible {
         : {}),
     };
     const headers = this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {};
+    if (onText) return this.stream(`${this.baseUrl}/chat/completions`, headers, body, signal, onText);
     const json = await postJson(`${this.baseUrl}/chat/completions`, headers, body, signal, this.fetchImpl);
     const msg = json.choices?.[0]?.message;
     if (!msg) throw new Error('Model service sent no answer.');
@@ -94,6 +113,34 @@ export class OpenAICompatible {
         name: c.function?.name,
         args: parseArgs(c.function?.arguments),
       })),
+      ...(json.usage ? { usage: { inTok: json.usage.prompt_tokens || 0, outTok: json.usage.completion_tokens || 0 } } : {}),
+    };
+  }
+
+  async stream(url, headers, body, signal, onText) {
+    const res = await postStream(url, headers, { ...body, stream_options: { include_usage: true } }, signal, this.fetchImpl);
+    let content = '';
+    let usage;
+    const calls = [];
+    for await (const { data } of parseSSE(res)) {
+      if (data === '[DONE]') break;
+      let j;
+      try { j = JSON.parse(data); } catch { continue; }
+      if (j.usage) usage = { inTok: j.usage.prompt_tokens || 0, outTok: j.usage.completion_tokens || 0 };
+      const d = j.choices?.[0]?.delta;
+      if (!d) continue;
+      if (d.content) { content += d.content; onText(d.content); }
+      for (const t of d.tool_calls || []) {
+        const c = (calls[t.index ?? 0] ??= { id: '', name: '', raw: '' });
+        if (t.id) c.id = t.id;
+        if (t.function?.name) c.name += t.function.name;
+        if (t.function?.arguments) c.raw += t.function.arguments;
+      }
+    }
+    return {
+      content,
+      toolCalls: calls.filter(Boolean).map((c, i) => ({ id: c.id || `call_${i}`, name: c.name, args: parseArgs(c.raw) })),
+      ...(usage ? { usage } : {}),
     };
   }
 }
@@ -128,7 +175,7 @@ export class AnthropicModel {
     return { system, messages: out };
   }
 
-  async chat({ messages, tools, signal }) {
+  async chat({ messages, tools, signal, onText }) {
     const { system, messages: wire } = this.toWire(messages);
     const body = {
       model: this.model,
@@ -144,6 +191,7 @@ export class AnthropicModel {
       'anthropic-version': '2023-06-01',
       'anthropic-dangerous-direct-browser-access': 'true',
     };
+    if (onText) return this.stream(`${this.baseUrl}/messages`, headers, body, signal, onText);
     const json = await postJson(`${this.baseUrl}/messages`, headers, body, signal, this.fetchImpl);
     const blocks = json.content || [];
     return {
@@ -151,6 +199,31 @@ export class AnthropicModel {
       toolCalls: blocks
         .filter((b) => b.type === 'tool_use')
         .map((b) => ({ id: b.id, name: b.name, args: b.input || {} })),
+      ...(json.usage ? { usage: { inTok: json.usage.input_tokens || 0, outTok: json.usage.output_tokens || 0 } } : {}),
+    };
+  }
+
+  async stream(url, headers, body, signal, onText) {
+    const res = await postStream(url, headers, body, signal, this.fetchImpl);
+    const blocks = [];
+    const usage = { inTok: 0, outTok: 0 };
+    for await (const { data } of parseSSE(res)) {
+      let j;
+      try { j = JSON.parse(data); } catch { continue; }
+      if (j.type === 'message_start') usage.inTok = j.message?.usage?.input_tokens || 0;
+      else if (j.type === 'message_delta') usage.outTok = j.usage?.output_tokens || usage.outTok;
+      else if (j.type === 'content_block_start') blocks[j.index] = { ...j.content_block, text: j.content_block.text || '', raw: '' };
+      else if (j.type === 'content_block_delta') {
+        const b = (blocks[j.index] ??= { type: 'text', text: '', raw: '' });
+        if (j.delta.type === 'text_delta') { b.text += j.delta.text; onText(j.delta.text); }
+        else if (j.delta.type === 'input_json_delta') b.raw += j.delta.partial_json;
+      } else if (j.type === 'error') throw new Error(`Model service said: ${j.error?.message || 'stream error'}`);
+    }
+    const done = blocks.filter(Boolean);
+    return {
+      content: done.filter((b) => b.type === 'text').map((b) => b.text).join(''),
+      toolCalls: done.filter((b) => b.type === 'tool_use').map((b) => ({ id: b.id, name: b.name, args: parseArgs(b.raw) })),
+      usage,
     };
   }
 }
