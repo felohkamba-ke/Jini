@@ -175,3 +175,26 @@ test('file store: survives restart, writes atomically, owner-only file', async (
     assert.throws(() => new FileStore(join(dir, 'bad.json')), /may be damaged/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+import { CoreClient } from '../src/core-client.js';
+
+test('core client: talks to a real Core, approves from the "phone", syncs a vault', async () => {
+  const { core, until } = await boot();
+  const { port } = core.server.address();
+  const phone = new CoreClient({ url: `http://127.0.0.1:${port}/`, token: TOKEN });
+  assert.equal((await phone.state()).provider, 'offline');
+  await phone.call('PUT', '/api/settings', { mode: 'ask' });
+  await phone.call('POST', '/api/chat', { text: 'task: wash the car' });
+  const [req] = await until(async () => { const a = await phone.approvals(); return a.length ? a : null; });
+  await phone.decide(req.id, 'once');
+  await until(async () => (await core.engine.tasks.all()).length === 1);
+  const vault = { format: 'jini-vault', version: 1, data: 'QUJD' };
+  assert.equal((await phone.pushVault(vault)).rev, 1);
+  assert.equal((await phone.pushVault(vault)).rev, 2, 'push reads the current revision first');
+  assert.equal((await phone.pullVault()).data, 'QUJD');
+  await assert.rejects(new CoreClient({ url: `http://127.0.0.1:${port}`, token: 'wrong' }).state(), /did not accept that token/);
+  await assert.rejects(new CoreClient({ url: 'http://127.0.0.1:1', token: 'x' }).state(), /Could not reach Core/);
+  assert.throws(() => new CoreClient({ url: 'nope', token: 'x' }), /valid Core address/);
+  assert.throws(() => new CoreClient({ url: 'ftp://x', token: 'x' }), /http/);
+  assert.throws(() => new CoreClient({ url: 'http://x', token: '' }), /token/);
+});

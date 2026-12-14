@@ -99,3 +99,10 @@ dt{color:var(--ink-2)}dd{margin:0;overflow-wrap:anywhere}
   dialog[open]{animation:drop .16s ease-out}
   @keyframes drop{from{transform:translateY(.6rem);opacity:0}}
 }
+
+textarea{resize:vertical;min-height:4rem}
+.steps{margin:.4rem 0;padding-left:1.3rem}.steps li{margin:.15rem 0;overflow-wrap:anywhere}
+.card .head{display:flex;justify-content:space-between;gap:.5rem;align-items:flex-start}
+.card details{margin:.4rem 0}
+.inline input[type=checkbox]{width:auto}
+label.inline{display:flex;align-items:center;gap:.5rem}

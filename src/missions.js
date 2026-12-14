@@ -12,6 +12,7 @@
 import { clip, uid } from './util.js';
 import { validateArgs } from './tools.js';
 import { PROFILES, profileAllows } from './profiles.js';
+import { formatResult } from './format.js';
 
 const MAX_STEPS = 12;
 const textOf = (r) => (r == null ? '' : typeof r === 'string' ? r : typeof r.text === 'string' ? r.text : r.output ?? JSON.stringify(r));
@@ -225,7 +226,7 @@ export class Missions {
       }
 
       const last = m.plan.filter((x) => x.kind === 'think').at(-1) || m.plan.at(-1);
-      m.summary = clip(textOf(last?.result), 3000);
+      m.summary = clip(last?.kind === 'tool' && last.result !== undefined ? formatResult(last.tool, last.result) : textOf(last?.result), 3000);
       m.review = await this.review(m);
       m = await this.save({ ...m, status: 'done' });
       await journal.append('mission.done', { id, verdict: m.review.verdict }, 'jini');

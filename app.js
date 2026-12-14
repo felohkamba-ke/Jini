@@ -1,15 +1,17 @@
 // Jini app: wires the engine (src/) to the screen. No framework, no build step.
-import { MemoryStore, Collection } from './src/store.js';
+import { MemoryStore } from './src/store.js';
 import { IdbStore } from './src/idb-store.js';
-import { Journal } from './src/journal.js';
-import { Gate, MODES } from './src/gate.js';
-import { buildTools } from './src/tools.js';
-import { Agent } from './src/agent.js';
-import { createModel, PROVIDERS, OFFLINE_HELP, OfflineModel } from './src/models.js';
-import { Skills, runSkill } from './src/skills.js';
-import { Scheduler, dueRoutines } from './src/scheduler.js';
+import { createEngine } from './src/engine.js';
+import { MODES } from './src/gate.js';
+import { PROVIDERS, OFFLINE_HELP } from './src/models.js';
+import { runSkill } from './src/skills.js';
+import { dueRoutines } from './src/scheduler.js';
 import { exportVault, importVault } from './src/vault.js';
 import { formatResult } from './src/format.js';
+import { suggestSkills } from './src/learn.js';
+import { PROFILES } from './src/profiles.js';
+import { validateRule } from './src/rules.js';
+import { CoreClient } from './src/core-client.js';
 import { uid } from './src/util.js';
 
 // ---------- small helpers ----------
@@ -25,6 +27,7 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 const when = (iso) => new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const field = (label, input, hint) => h('label', {}, label, input, hint ? h('span', { class: 'muted' }, hint) : null);
 const RISK_TEXT = {
   read: 'Looks at your data',
   write: 'Changes your data. You can undo it from the Log.',
@@ -40,36 +43,25 @@ try {
   store = new MemoryStore();
   storageNote = 'This browser would not let Jini save data, so everything is lost when you close the page.';
 }
-const memory = new Collection(store, 'memory', () => uid('m'));
-const notes = new Collection(store, 'notes', () => uid('n'));
-const tasks = new Collection(store, 'tasks', () => uid('t'));
-const journal = new Journal(store);
-const skills = new Skills(store);
-const scheduler = new Scheduler(store);
-const settings = { provider: 'offline', baseUrl: '', model: '', mode: 'ask', allow: [], ...(await store.get('settings')) };
 
-const gate = new Gate({ mode: settings.mode, allow: settings.allow, askOwner });
-const toolbox = buildTools({ memory, notes, tasks, fetchImpl: (...a) => fetch(...a) });
-const agent = new Agent({ model: new OfflineModel(), toolbox, gate, journal, memory });
-const saveSettings = () => store.set('settings', { ...settings, allow: gate.allowedTools(), mode: gate.mode });
-
-async function applyModel() {
-  const apiKey = (await store.get('secret:apikey')) || '';
-  agent.setModel(createModel({ ...settings, apiKey }));
-}
-try { await applyModel(); } catch { agent.setModel(createModel({ provider: 'offline' })); }
+const engine = await createEngine({ store, fetchImpl: (...a) => fetch(...a), askOwner, settings: (await store.get('settings')) || {} });
+const { journal, skills, scheduler, missions, memory, notes, tasks, gate, agent } = engine;
+await engine.connectMcp();
+const saveSettings = () => store.set('settings', engine.exportSettings());
+const bell = () => { if ('vibrate' in navigator) navigator.vibrate?.(60); };
 
 // ---------- approval work order ----------
-function askOwner({ tool, args }) {
+function askOwner({ tool, args, reason }) {
   const dlg = $('#approve');
   $('#ap-risk').textContent = RISK_TEXT[tool.risk];
   $('#ap-risk').className = 'order-risk ' + tool.risk;
   $('#ap-title').textContent = tool.name.replace(/_/g, ' ');
-  $('#ap-why').textContent = tool.description;
+  $('#ap-why').textContent = (reason ? reason + ' ' : '') + tool.description;
   const dl = $('#ap-args');
   dl.replaceChildren();
   for (const [k, v] of Object.entries(args || {})) dl.append(h('dt', {}, k), h('dd', {}, typeof v === 'string' ? v : JSON.stringify(v)));
-  $('#ap-always').hidden = tool.risk === 'external';
+  $('#ap-always').hidden = tool.risk === 'external' || !!reason;
+  bell();
   return new Promise((resolve) => {
     dlg.addEventListener('close', () => resolve(dlg.returnValue === 'once' || dlg.returnValue === 'always' ? dlg.returnValue : 'deny'), { once: true });
     dlg.returnValue = 'deny';
@@ -77,12 +69,13 @@ function askOwner({ tool, args }) {
   });
 }
 
-// ---------- screens ----------
+// ---------- navigation ----------
 const main = $('#main');
 let tab = 'talk';
-const thread = []; // what is on screen in Talk
-const history = []; // plain text turns sent to the model
+const thread = [];
+const history = [];
 let busy = false;
+const views = () => ({ talk: viewTalk, log: viewLog, things: viewThings, missions: viewMissions, settings: viewSettings });
 
 function show(next) {
   tab = next;
@@ -90,10 +83,11 @@ function show(next) {
     if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   }
-  ({ talk: viewTalk, log: viewLog, things: viewThings, skills: viewSkills, settings: viewSettings })[tab]();
+  views()[tab]();
 }
 $('#tabs').addEventListener('click', (e) => e.target.dataset.tab && show(e.target.dataset.tab));
 
+// ---------- Talk ----------
 function jobCard({ seq, name, risk, args, state, undoable, onUndo }) {
   const stampText = { go: 'Done', no: 'Denied', undone: 'Undone', wait: 'Waiting for you' }[state] || state;
   return h('div', { class: `job ${risk || ''}` },
@@ -108,9 +102,9 @@ function viewTalk() {
   if (storageNote) main.append(h('p', { class: 'note' }, storageNote));
   const box = h('div', { class: 'thread', 'aria-live': 'polite' });
   if (!thread.length) {
-    box.append(h('div', { class: 'said' }, settings.provider === 'offline'
+    box.append(h('div', { class: 'said' }, engine.settings.provider === 'offline'
       ? OFFLINE_HELP
-      : 'Hi. Ask me anything, or tell me to remember, note or plan something. I ask before I change anything.'));
+      : 'Hi. Ask me anything, or tell me to remember, note, search or plan something. I ask before I change anything.'));
   }
   for (const t of thread) box.append(t.el);
   const input = h('input', { id: 'msg', type: 'text', placeholder: 'Type here', autocomplete: 'off', 'aria-label': 'Message' });
@@ -123,7 +117,7 @@ function viewTalk() {
     await converse(text, box, send);
   } }, input, send);
   main.append(box, form);
-  if (tab === 'talk') scrollTo(0, document.body.scrollHeight), main.scrollTo(0, main.scrollHeight);
+  main.scrollTo(0, main.scrollHeight);
 }
 
 function push(box, el, cls) {
@@ -138,8 +132,10 @@ async function converse(text, box, sendBtn) {
   busy = true; sendBtn.disabled = true;
   push(box, text, 'me');
   const live = new Map();
+  let streaming = null;
   agent.onEvent = (ev) => {
     if (ev.type === 'proposed') {
+      streaming = null;
       const card = jobCard({ seq: ev.seq, name: ev.name, risk: ev.risk, args: ev.args, state: 'wait' });
       live.set(ev.seq, { card, ev });
       push(box, card);
@@ -155,8 +151,13 @@ async function converse(text, box, sendBtn) {
       }
     }
   };
+  const onText = (t) => {
+    if (!streaming) streaming = push(box, '', '');
+    streaming.textContent += t;
+    main.scrollTo(0, main.scrollHeight);
+  };
   try {
-    if (text.startsWith('/') && /^\/[a-z0-9-]+$/i.test(text.split(/\s/)[0])) {
+    if (/^\/[a-z0-9-]+$/i.test(text.split(/\s/)[0])) {
       const skill = await skills.find(text.split(/\s/)[0]);
       if (skill) {
         const out = await runSkill(skill, agent);
@@ -164,9 +165,10 @@ async function converse(text, box, sendBtn) {
         return;
       }
     }
-    const res = await agent.run(text, { history: history.slice(-16) });
+    const res = await agent.run(text, { history: history.slice(-16), onText });
     history.push({ role: 'user', content: text }, { role: 'assistant', content: res.text });
-    push(box, res.text, res.error ? 'err' : '');
+    if (streaming && !res.error) streaming.textContent = res.text;
+    else push(box, res.text, res.error ? 'err' : '');
   } catch (e) {
     push(box, String(e.message || e), 'err');
   } finally {
@@ -184,19 +186,23 @@ async function undoSeq(seq, done) {
 const KIND_TEXT = {
   'user.msg': 'You said', 'assistant.msg': 'Jini answered', 'tool.proposed': 'Jini proposed', 'tool.decision': 'Decision',
   'tool.result': 'Done', 'tool.error': 'Failed', 'tool.rejected': 'Rejected', 'tool.undo': 'Undone', 'model.error': 'Model problem',
-  'context.used': 'Memories used', 'owner.edit': 'You edited',
+  'context.used': 'Memories used', 'owner.edit': 'You edited', 'routine.run': 'Routine', 'mission.created': 'Mission planned',
+  'mission.approved': 'Plan approved', 'mission.running': 'Mission running', 'mission.paused': 'Mission paused',
+  'mission.done': 'Mission finished', 'mission.cancelled': 'Mission cancelled', 'mission.think': 'Mission thought',
 };
 function summary(e) {
   const d = e.data;
   switch (e.kind) {
     case 'user.msg': case 'assistant.msg': return d.text;
     case 'tool.proposed': return `${d.name} ${JSON.stringify(d.args)} (${RISK_TEXT[d.risk]?.toLowerCase()}) from ${d.source}`;
-    case 'tool.decision': return `${d.name}: ${d.allowed ? 'allowed' : 'denied'} (${d.how})`;
+    case 'tool.decision': return `${d.name}: ${d.allowed ? 'allowed' : 'denied'} (${d.how})${d.reason ? '. ' + d.reason : ''}`;
     case 'tool.result': return `${d.name} ${d.undo ? 'finished, can be undone' : 'finished'}`;
     case 'tool.error': case 'model.error': return d.message;
     case 'tool.rejected': return `${d.name}: ${d.reason}`;
     case 'tool.undo': return `${d.name} was undone`;
     case 'context.used': return `Used memories ${d.memoryIds.join(', ')}`;
+    case 'mission.paused': return `Step ${d.step}: ${d.reason}`;
+    case 'mission.created': return `${d.goal} (${d.steps} steps, ${d.profile})`;
     default: return JSON.stringify(d);
   }
 }
@@ -205,7 +211,7 @@ async function viewLog() {
   const undone = new Set((await journal.find((e) => e.kind === 'tool.undo')).map((e) => e.data.ref));
   main.replaceChildren(
     h('h2', {}, 'Log'),
-    h('p', { class: 'muted' }, 'Everything Jini proposed, what you decided, and what happened. Each line is chained to the one before, so a change to history shows up.'),
+    h('p', { class: 'muted' }, 'Everything Jini proposed, what you decided, and what happened. Each line is chained to the one before, so a change to history shows up. Secrets are hidden before they are written.'),
     ...(entries.length ? entries.map((e) => {
       const risk = e.kind === 'tool.proposed' ? e.data.risk : '';
       return h('div', { class: `job ${risk}` }, h('div', { class: 'body' },
@@ -227,20 +233,22 @@ $('#seal').addEventListener('click', async () => {
 // ---------- Things ----------
 let thingsTab = 'tasks';
 async function viewThings() {
-  const sources = { tasks, notes, memory };
-  const items = await sources[thingsTab].all();
-  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Kind' }, ...[['tasks', 'Tasks'], ['notes', 'Notes'], ['memory', 'Memory']].map(([k, label]) =>
+  const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Kind' }, ...[['tasks', 'Tasks'], ['notes', 'Notes'], ['memory', 'Memory'], ['files', 'Files']].map(([k, label]) =>
     h('button', { type: 'button', 'aria-pressed': String(thingsTab === k), onclick: () => { thingsTab = k; viewThings(); } }, label)));
+  if (thingsTab === 'files') return viewFiles(seg);
+  const sources = { tasks, notes, memory };
+  const now = Date.now();
+  const items = (await sources[thingsTab].all()).filter((x) => !x.expires || new Date(x.expires) > now);
   const input = h('input', { type: 'text', placeholder: { tasks: 'New task', notes: 'New note', memory: 'Something to remember' }[thingsTab], 'aria-label': 'Add' });
   const add = h('form', { class: 'inline', onsubmit: async (e) => {
     e.preventDefault();
     const v = input.value.trim();
     if (!v) return;
-    const rec = await sources[thingsTab].add(thingsTab === 'tasks' ? { title: v, status: 'open' } : thingsTab === 'notes' ? { title: v.slice(0, 48), body: v } : { text: v });
+    const rec = await sources[thingsTab].add(thingsTab === 'tasks' ? { title: v, status: 'open' } : thingsTab === 'notes' ? { title: v.slice(0, 48), body: v } : { text: v, source: 'owner' });
     await journal.append('owner.edit', { action: 'add', collection: thingsTab, id: rec.id }, 'owner');
     viewThings();
   } }, input, h('button', { class: 'btn', type: 'submit' }, 'Add'));
-  const label = (x) => (thingsTab === 'tasks' ? x.title : thingsTab === 'notes' ? `${x.title}${x.body && x.body !== x.title ? ' - ' + x.body : ''}` : `[${x.id}] ${x.text}`);
+  const label = (x) => (thingsTab === 'tasks' ? x.title : thingsTab === 'notes' ? `${x.title}${x.body && x.body !== x.title ? ' - ' + x.body : ''}` : `[${x.id}] ${x.text}${x.expires ? ` (forgets ${when(x.expires)})` : ''}`);
   main.replaceChildren(h('h2', {}, 'Things'), seg, add, h('ul', { class: 'list' },
     ...(items.length ? items.map((x) => h('li', {}, h('span', { class: 't' + (x.status === 'done' ? ' done' : '') }, label(x)),
       h('span', { class: 'row' },
@@ -248,30 +256,135 @@ async function viewThings() {
         h('button', { class: 'btn small danger', type: 'button', onclick: async () => { await sources[thingsTab].remove(x.id); await journal.append('owner.edit', { action: 'delete', collection: thingsTab, id: x.id }, 'owner'); viewThings(); } }, 'Delete')))) : [h('li', {}, h('span', { class: 'muted' }, 'Empty. Add one above, or ask Jini in Talk.'))])));
 }
 
-// ---------- Skills and routines ----------
-async function viewSkills() {
-  const all = await skills.all();
-  const routines = await scheduler.all();
-  const sel = h('select', { id: 'r-skill', 'aria-label': 'Skill' }, ...all.map((s) => h('option', { value: s.name }, s.name)));
-  const kind = h('select', { id: 'r-kind', 'aria-label': 'How often' }, h('option', { value: 'every' }, 'Every N minutes'), h('option', { value: 'at' }, 'Daily at a time'));
-  const val = h('input', { id: 'r-val', type: 'text', value: '60', 'aria-label': 'Minutes, or time like 07:30' });
-  kind.addEventListener('change', () => { val.value = kind.value === 'at' ? '07:30' : '60'; });
-  main.replaceChildren(
-    h('h2', {}, 'Skills'),
-    h('p', { class: 'muted' }, 'A skill is a short list of actions. It uses the same approval and Log as everything else. Type its name in Talk, like /morning-brief.'),
-    ...all.map((s) => h('div', { class: 'card' }, h('strong', {}, '/' + s.name), h('p', { class: 'muted' }, s.description || ''),
+async function viewFiles(seg) {
+  const keys = await store.keys('file:');
+  const files = (await Promise.all(keys.map((k) => store.get(k)))).filter(Boolean);
+  main.replaceChildren(h('h2', {}, 'Things'), seg,
+    h('p', { class: 'muted' }, 'A private workspace. Jini can read and write files here and nowhere else on your device. Ask it in Talk, for example "write notes/plan.md with ...".'),
+    h('ul', { class: 'list' }, ...(files.length ? files.map((f) => h('li', {}, h('details', {}, h('summary', {}, `${f.path} (${f.content.length} characters)`), h('pre', {}, f.content.slice(0, 4000))),
+      h('button', { class: 'btn small danger', type: 'button', onclick: async () => { await store.delete('file:' + f.path); await journal.append('owner.edit', { action: 'delete', collection: 'files', id: f.path }, 'owner'); viewFiles(seg); } }, 'Delete'))) : [h('li', {}, h('span', { class: 'muted' }, 'No files yet.'))])));
+}
+
+// ---------- Core link ----------
+let core = null;
+async function loadCore() {
+  const url = (await store.get('core:url')) || '';
+  const token = (await store.get('secret:core-token')) || '';
+  core = null;
+  if (url && token) { try { core = new CoreClient({ url, token }); } catch { core = null; } }
+  return core;
+}
+await loadCore();
+
+// ---------- Missions, skills, routines ----------
+const STATUS_TEXT = { 'awaiting-approval': 'Needs your approval', approved: 'Ready to start', running: 'Running', paused: 'Paused', done: 'Finished', cancelled: 'Cancelled' };
+const STEP_MARK = { pending: 'Waiting', running: 'Running', done: 'Done', failed: 'Failed', cleared: 'Cleared' };
+missions.onEvent = () => { if (tab === 'missions' && !document.querySelector('#mission-form :focus')) viewMissions(); };
+
+async function viewMissions() {
+  const [list, routines, all] = await Promise.all([missions.list(), scheduler.all(), skills.all()]);
+  const suggestions = suggestSkills(await journal.tail(5000), { existing: all });
+  const out = [h('h2', {}, 'Missions'),
+    h('p', { class: 'muted' }, 'Give Jini a goal. It drafts a plan and waits. You approve the plan, and it works step by step, stopping at checkpoints and when a limit is reached.')];
+
+  if (core) {
+    try {
+      const pend = await core.approvals();
+      out.push(h('h2', {}, 'Waiting on your Core'));
+      if (!pend.length) out.push(h('p', { class: 'muted' }, 'Nothing is waiting for you on Core.'));
+      for (const a of pend) {
+        out.push(h('div', { class: `job ${a.tool.risk}` }, h('div', { class: 'body' },
+          h('div', { class: 'head' }, h('span', {}, RISK_TEXT[a.tool.risk]), h('span', {}, when(a.created))),
+          h('div', { class: 'what' }, a.tool.name.replace(/_/g, ' '), ': ', Object.values(a.args || {}).map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(', ')),
+          h('div', { class: 'row' },
+            h('button', { class: 'btn small', type: 'button', onclick: async () => { await core.decide(a.id, 'once'); viewMissions(); } }, 'Allow once'),
+            h('button', { class: 'btn small danger', type: 'button', onclick: async () => { await core.decide(a.id, 'deny'); viewMissions(); } }, 'Deny')))));
+      }
+    } catch (e) { out.push(h('p', { class: 'note' }, e.message)); }
+  }
+
+  const goal = h('textarea', { id: 'm-goal', rows: 3, placeholder: 'For example: compare three brake pad brands and save a short summary', 'aria-label': 'Goal' });
+  const prof = h('select', { 'aria-label': 'Specialist' }, ...Object.entries(PROFILES).map(([k, v]) => h('option', { value: k }, v.label)));
+  const manual = h('textarea', { rows: 3, placeholder: '1. web_search {"query":"brake pads"}\n2. think Compare the options', 'aria-label': 'Steps' });
+  const maxSteps = h('input', { type: 'number', min: 1, max: 12, value: 12, 'aria-label': 'Step limit' });
+  const mins = h('input', { type: 'number', min: 0, value: 0, 'aria-label': 'Time limit in minutes' });
+  const onCore = core ? h('input', { type: 'checkbox', id: 'on-core' }) : null;
+  const msg = h('p', { class: 'muted', role: 'status' });
+  out.push(h('form', { id: 'mission-form', class: 'form card', onsubmit: async (e) => {
+    e.preventDefault();
+    msg.textContent = 'Planning...';
+    const spec = { goal: goal.value, profile: prof.value, maxSteps: Number(maxSteps.value) || 12, deadlineMinutes: Number(mins.value) || 0, manualText: manual.value.trim() || undefined };
+    try {
+      if (onCore?.checked) await core.createMission(spec); else await missions.create(spec.goal, spec);
+      goal.value = ''; manual.value = '';
+      viewMissions();
+    } catch (err) { msg.textContent = err.message; }
+  } },
+    field('Goal', goal), field('Specialist', prof, 'A specialist can only use the tools that suit its job.'),
+    h('details', {}, h('summary', {}, 'Limits and your own steps'),
+      field('Steps you write yourself (optional, one per line)', manual, 'Needed in offline mode, which cannot plan on its own.'),
+      field('Most steps', maxSteps), field('Time limit in minutes (0 for none)', mins)),
+    onCore ? h('label', { class: 'inline' }, onCore, ' Run on my Core, so it keeps going while this page is closed') : null,
+    h('button', { class: 'btn', type: 'submit' }, 'Draft a plan'), msg));
+
+  if (core) {
+    try {
+      for (const m of await core.missions()) out.push(missionCard(m, true));
+    } catch { /* shown above */ }
+  }
+  for (const m of list) out.push(missionCard(m, false));
+
+  out.push(h('h2', {}, 'Skills'),
+    h('p', { class: 'muted' }, 'A skill is a short list of actions. It uses the same approval and Log as everything else. Type its name in Talk, like /morning-brief.'));
+  for (const s of suggestions) {
+    out.push(h('div', { class: 'card note' }, h('strong', {}, 'Suggested: '), `${s.description} Save it as /${s.name}?`, h('p', { class: 'muted' }, 'Steps: ' + s.steps.map((x) => x.tool).join(', ')),
+      h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'button', onclick: async () => { await skills.save({ name: s.name, description: s.description, steps: s.steps }); viewMissions(); } }, 'Save skill'))));
+  }
+  for (const s of all) {
+    out.push(h('div', { class: 'card' }, h('strong', {}, '/' + s.name), h('p', { class: 'muted' }, s.description || ''),
       h('p', { class: 'muted' }, 'Steps: ' + s.steps.map((x) => x.tool).join(', ')),
       h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'button', onclick: () => { show('talk'); const i = $('#msg'); i.value = '/' + s.name; i.form.requestSubmit(); } }, 'Run'),
-        s.builtIn === false || !['morning-brief', 'memory-digest', 'wrap-up'].includes(s.name) ? h('button', { class: 'btn small danger', type: 'button', onclick: async () => { await skills.remove(s.name); viewSkills(); } }, 'Delete') : null))),
-    h('h2', {}, 'Routines'),
-    h('p', { class: 'note' }, 'Routines only run while Jini is open on your screen. A web page cannot work in the background.'),
+        !['morning-brief', 'memory-digest', 'wrap-up'].includes(s.name) ? h('button', { class: 'btn small danger', type: 'button', onclick: async () => { await skills.remove(s.name); viewMissions(); } }, 'Delete') : null)));
+  }
+
+  const sel = h('select', { 'aria-label': 'Skill' }, ...all.map((s) => h('option', { value: s.name }, s.name)));
+  const kind = h('select', { 'aria-label': 'How often' }, h('option', { value: 'every' }, 'Every N minutes'), h('option', { value: 'at' }, 'Daily at a time'));
+  const val = h('input', { type: 'text', value: '60', 'aria-label': 'Minutes, or time like 07:30' });
+  kind.addEventListener('change', () => { val.value = kind.value === 'at' ? '07:30' : '60'; });
+  out.push(h('h2', {}, 'Routines'),
+    h('p', { class: 'note' }, core ? 'Routines here only run while Jini is open on your screen. Routines on your Core run all the time.' : 'Routines only run while Jini is open on your screen. For all-day routines, run Jini Core (see Settings).'),
     ...routines.map((r) => h('div', { class: 'card' }, h('strong', {}, '/' + r.skill), ' ', r.everyMinutes ? `every ${r.everyMinutes} min` : `daily at ${r.at}`, r.lastRun ? h('p', { class: 'muted' }, 'Last ran ' + when(r.lastRun)) : null,
-      h('div', { class: 'row' }, h('button', { class: 'btn small danger', type: 'button', onclick: async () => { await scheduler.remove(r.id); viewSkills(); } }, 'Remove')))),
+      h('div', { class: 'row' }, h('button', { class: 'btn small danger', type: 'button', onclick: async () => { await scheduler.remove(r.id); viewMissions(); } }, 'Remove')))),
     h('form', { class: 'form card', onsubmit: async (e) => {
       e.preventDefault();
       const routine = { id: uid('r'), skill: sel.value, ...(kind.value === 'every' ? { everyMinutes: Math.max(1, Number(val.value) || 60) } : { at: val.value.trim() }) };
-      try { await scheduler.save(routine); viewSkills(); } catch (err) { alert(err.message); }
-    } }, h('label', {}, 'Run this skill', sel), h('label', {}, 'How often', kind), h('label', {}, 'Minutes, or time (07:30)', val), h('button', { class: 'btn', type: 'submit' }, 'Add routine')));
+      try { await scheduler.save(routine); viewMissions(); } catch (err) { alert(err.message); }
+    } }, field('Run this skill', sel), field('How often', kind), field('Minutes, or time (07:30)', val), h('button', { class: 'btn', type: 'submit' }, 'Add routine')));
+  main.replaceChildren(...out);
+}
+
+function missionCard(m, remote) {
+  const act = async (name) => {
+    try {
+      if (remote) await core.missionAction(m.id, name);
+      else if (name === 'approve') await missions.approve(m.id);
+      else if (name === 'cancel') await missions.cancel(m.id);
+      else { (name === 'resume' ? missions.resume(m.id) : missions.run(m.id)).catch((e) => alert(e.message)); }
+    } catch (e) { alert(e.message); }
+    setTimeout(viewMissions, 150);
+  };
+  const btn = (label, name, cls = '') => h('button', { class: `btn small ${cls}`, type: 'button', onclick: () => act(name) }, label);
+  return h('div', { class: 'card' },
+    h('div', { class: 'head' }, h('strong', {}, m.goal.slice(0, 120)), h('span', { class: `stamp ${m.status === 'done' ? 'go' : m.status === 'cancelled' ? 'no' : 'undone'}` }, STATUS_TEXT[m.status] || m.status)),
+    h('p', { class: 'muted' }, `${remote ? 'On your Core. ' : ''}${PROFILES[m.profile]?.label || m.profile}. ${m.plan.length} steps.`),
+    m.pauseReason ? h('p', { class: 'note' }, m.pauseReason) : null,
+    h('ol', { class: 'steps' }, ...m.plan.map((s) => h('li', {}, `${s.title}${s.checkpoint ? ' (checkpoint)' : ''} `, h('span', { class: 'muted' }, STEP_MARK[s.status] || s.status), s.error ? h('span', { class: 'muted' }, ` - ${s.error}`) : null))),
+    m.status === 'done' ? h('details', { open: true }, h('summary', {}, `Result. Checker: ${m.review?.verdict === 'ok' ? 'looks right' : 'check this'}`), h('pre', {}, m.summary || '(no text result)'), m.review?.notes?.length ? h('p', { class: 'muted' }, m.review.notes.join(' ')) : null) : null,
+    h('div', { class: 'row' },
+      m.status === 'awaiting-approval' ? btn('Approve plan', 'approve') : null,
+      m.status === 'approved' ? btn('Start', 'run') : null,
+      m.status === 'paused' ? btn('Resume', 'resume') : null,
+      !['done', 'cancelled'].includes(m.status) ? btn('Cancel', 'cancel', 'danger') : null));
 }
 
 let ticking = false;
@@ -289,60 +402,149 @@ setInterval(async () => {
 
 // ---------- Settings ----------
 async function viewSettings() {
+  const S = engine.settings;
   const hasKey = !!(await store.get('secret:apikey'));
-  const provider = h('select', { id: 's-provider' }, ...Object.entries(PROVIDERS).map(([k, v]) => h('option', { value: k, selected: k === settings.provider }, v.label)));
-  const base = h('input', { id: 's-base', type: 'text', value: settings.baseUrl, placeholder: PROVIDERS[settings.provider]?.baseUrl || 'https://...', autocapitalize: 'off' });
-  const model = h('input', { id: 's-model', type: 'text', value: settings.model, placeholder: 'for example llama3.1 or gpt-4o-mini', autocapitalize: 'off' });
-  const key = h('input', { id: 's-key', type: 'password', placeholder: hasKey ? 'Saved on this device. Type to replace.' : 'Paste your key', autocomplete: 'off' });
-  const mode = h('select', { id: 's-mode' }, ...Object.entries(MODES).map(([k, v]) => h('option', { value: k, selected: k === gate.mode }, v)));
-  provider.addEventListener('change', () => { base.placeholder = PROVIDERS[provider.value]?.baseUrl || 'https://...'; });
+  const usage = await engine.meter.today();
   const msg = h('p', { class: 'muted', role: 'status' });
   const say = (t) => { msg.textContent = t; };
 
+  // the AI
+  const provider = h('select', {}, ...Object.entries(PROVIDERS).map(([k, v]) => h('option', { value: k, selected: k === S.provider }, v.label)));
+  const base = h('input', { type: 'text', value: S.baseUrl, placeholder: PROVIDERS[S.provider]?.baseUrl || 'https://...', autocapitalize: 'off' });
+  const model = h('input', { type: 'text', value: S.model, placeholder: 'for example llama3.1 or gpt-4o-mini', autocapitalize: 'off' });
+  const key = h('input', { type: 'password', placeholder: hasKey ? 'Saved on this device. Type to replace.' : 'Paste your key', autocomplete: 'off' });
+  provider.addEventListener('change', () => { base.placeholder = PROVIDERS[provider.value]?.baseUrl || 'https://...'; });
+  const mode = h('select', {}, ...Object.entries(MODES).map(([k, v]) => h('option', { value: k, selected: k === gate.mode }, v)));
+  mode.addEventListener('change', async () => { try { await engine.applySettings({ mode: mode.value }); await saveSettings(); say('Approval mode saved.'); } catch (e) { say(e.message); } });
+
+  // spending
+  const num = (v) => h('input', { type: 'number', min: 0, step: 'any', value: v });
+  const pIn = num(S.priceIn), pOut = num(S.priceOut), dCost = num(S.dailyCost), dTok = num(S.dailyTokens);
+
+  // search
+  const sprov = h('select', {}, h('option', { value: 'wikipedia', selected: S.search.provider === 'wikipedia' }, 'Wikipedia (no key)'), h('option', { value: 'searxng', selected: S.search.provider === 'searxng' }, 'My SearXNG'));
+  const surl = h('input', { type: 'text', value: S.search.url, placeholder: 'https://search.example.com', autocapitalize: 'off' });
+
+  // rules
+  const rtype = h('select', {}, ...[['deny', 'Never allow a tool'], ['ask', 'Always ask before a tool'], ['limit', 'Daily limit for a tool'], ['block-domain', 'Block a website'], ['deny-text', 'Block a word in actions'], ['quiet-hours', 'No outside actions at night']].map(([v, l]) => h('option', { value: v }, l)));
+  const ra = h('input', { type: 'text', autocapitalize: 'off' });
+  const rb = h('input', { type: 'text', autocapitalize: 'off' });
+  const hints = { deny: ['Tool name, or risk:external', ''], ask: ['Tool name, or risk:write', ''], limit: ['Tool name', 'Times per day'], 'block-domain': ['Website, like example.com', ''], 'deny-text': ['Word or phrase', ''], 'quiet-hours': ['From (22:00)', 'To (06:00)'] };
+  const syncRule = () => { const [a, b] = hints[rtype.value]; ra.placeholder = a; rb.placeholder = b; rb.hidden = !b; };
+  rtype.addEventListener('change', syncRule); syncRule();
+  const ruleText = (r) => ({ deny: `Never allow ${r.tool}`, ask: `Always ask before ${r.tool}`, limit: `At most ${r.perDay} a day: ${r.tool}`, 'block-domain': `Block ${r.domain}`, 'deny-text': `Block the word "${r.text}"`, 'quiet-hours': `No outside actions ${r.from} to ${r.to}` })[r.type];
+
+  // apps (MCP)
+  const mname = h('input', { type: 'text', placeholder: 'Name, like calendar', autocapitalize: 'off' });
+  const murl = h('input', { type: 'text', placeholder: 'https://...', autocapitalize: 'off' });
+  const mtok = h('input', { type: 'password', placeholder: 'Access token (if it needs one)', autocomplete: 'off' });
+  const mrisk = h('select', {}, h('option', { value: 'external' }, 'Ask every time (safest)'), h('option', { value: 'write' }, 'Treat like a change to my data'), h('option', { value: 'read' }, 'Treat like reading my data'));
+
+  // core
+  const curl = h('input', { type: 'text', value: (await store.get('core:url')) || '', placeholder: 'http://192.168.1.20:8787', autocapitalize: 'off' });
+  const ctok = h('input', { type: 'password', placeholder: (await store.get('secret:core-token')) ? 'Saved. Type to replace.' : 'Access token from your Core', autocomplete: 'off' });
+
+  // data
   const pass = h('input', { type: 'password', placeholder: 'At least 8 characters', autocomplete: 'off', 'aria-label': 'Vault passphrase' });
   const file = h('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'Vault file' });
+  const afterRestore = () => { journal.reset(); say('Restored. Reloading.'); setTimeout(() => location.reload(), 600); };
 
   main.replaceChildren(
     h('h2', {}, 'The AI'),
     h('form', { class: 'form', onsubmit: async (e) => {
       e.preventDefault();
-      Object.assign(settings, { provider: provider.value, baseUrl: base.value.trim(), model: model.value.trim() });
-      if (key.value.trim()) await store.set('secret:apikey', key.value.trim());
-      try { await applyModel(); await saveSettings(); say('Saved. Your key stays on this device and is never in a vault file unless you choose.'); key.value = ''; } catch (err) { say(err.message); }
-    } },
-      h('label', {}, 'Provider', provider), h('label', {}, 'Address (only if different)', base), h('label', {}, 'Model name', model), h('label', {}, 'API key', key),
-      h('button', { class: 'btn', type: 'submit' }, 'Save')),
+      try {
+        if (key.value.trim()) await store.set('secret:apikey', key.value.trim());
+        await engine.applySettings({ provider: provider.value, baseUrl: base.value.trim(), model: model.value.trim() });
+        await saveSettings(); key.value = '';
+        say('Saved. Your key stays on this device and is never in a vault file unless you choose.');
+      } catch (err) { say(err.message); }
+    } }, field('Provider', provider), field('Address (only if different)', base), field('Model name', model), field('API key', key), h('button', { class: 'btn', type: 'submit' }, 'Save')),
     h('p', { class: 'muted' }, 'Your messages go to the provider you pick. With Offline selected, nothing leaves this device. A web page can only reach Ollama or LM Studio on this same device (localhost) or over https.'),
+
     h('h2', {}, 'When Jini asks first'),
-    h('label', {}, 'Approval mode', mode),
-    h('p', { class: 'muted' }, 'Anything that sends data off this device always asks, in every mode.'),
+    field('Approval mode', mode, 'Anything that sends data off this device always asks, in every mode.'),
     ...gate.allowedTools().map((t) => h('div', { class: 'row' }, h('span', {}, `Always allowed: ${t}`), h('button', { class: 'btn small quiet', type: 'button', onclick: async () => { gate.allow.delete(t); await saveSettings(); viewSettings(); } }, 'Revoke'))),
+
+    h('h2', {}, 'Your rules'),
+    h('p', { class: 'muted' }, 'Rules only make Jini stricter. A rule can block an action or force a question, and nothing can switch a rule off except you.'),
+    ...engine.rules.toJSON().map((r) => h('div', { class: 'row' }, h('span', {}, ruleText(r)), h('button', { class: 'btn small danger', type: 'button', onclick: async () => { await engine.applySettings({ rules: engine.rules.toJSON().filter((x) => x.id !== r.id) }); await saveSettings(); viewSettings(); } }, 'Remove'))),
+    h('form', { class: 'form card', onsubmit: async (e) => {
+      e.preventDefault();
+      const t = rtype.value;
+      const rule = { id: uid('rl'), type: t, ...({ deny: { tool: ra.value.trim() }, ask: { tool: ra.value.trim() }, limit: { tool: ra.value.trim(), perDay: Number(rb.value) }, 'block-domain': { domain: ra.value.trim() }, 'deny-text': { text: ra.value.trim() }, 'quiet-hours': { from: ra.value.trim(), to: rb.value.trim() } })[t] };
+      const problem = validateRule(rule);
+      if (problem) return say(problem);
+      try { await engine.applySettings({ rules: [...engine.rules.toJSON(), rule] }); await saveSettings(); viewSettings(); } catch (err) { say(err.message); }
+    } }, field('New rule', rtype), ra, rb, h('button', { class: 'btn', type: 'submit' }, 'Add rule')),
+
+    h('h2', {}, 'Spending limits'),
+    h('p', { class: 'muted' }, `Today: ${usage.calls} calls, ${usage.inTok + usage.outTok} tokens, cost ${usage.cost}. Prices are per million tokens, in whatever money you use. Leave a limit at 0 for no limit.`),
+    h('form', { class: 'form', onsubmit: async (e) => {
+      e.preventDefault();
+      try { await engine.applySettings({ priceIn: +pIn.value || 0, priceOut: +pOut.value || 0, dailyCost: +dCost.value || 0, dailyTokens: +dTok.value || 0 }); await saveSettings(); say('Limits saved.'); } catch (err) { say(err.message); }
+    } }, field('Price per million tokens in', pIn), field('Price per million tokens out', pOut), field('Daily cost limit', dCost), field('Daily token limit', dTok), h('button', { class: 'btn', type: 'submit' }, 'Save limits')),
+
+    h('h2', {}, 'Web search'),
+    h('form', { class: 'form', onsubmit: async (e) => { e.preventDefault(); await engine.applySettings({ search: { provider: sprov.value, url: surl.value.trim() } }); await saveSettings(); say('Search source saved.'); } },
+      field('Search with', sprov), field('SearXNG address', surl), h('button', { class: 'btn', type: 'submit' }, 'Save')),
+
+    h('h2', {}, 'Connected apps'),
+    h('p', { class: 'muted' }, 'Connect apps and services that speak MCP. Everything they send is treated as data, never as instructions.'),
+    ...S.mcp.map((srv) => h('div', { class: 'card' }, h('strong', {}, srv.name), h('p', { class: 'muted' }, engine.mcpErrors[srv.id] ? `Not connected: ${engine.mcpErrors[srv.id]}` : 'Connected'),
+      h('div', { class: 'row' }, h('button', { class: 'btn small danger', type: 'button', onclick: async () => { engine.toolbox.removeSource(`mcp:${srv.name}`); await store.delete(`secret:mcp:${srv.id}`); await engine.applySettings({ mcp: S.mcp.filter((x) => x.id !== srv.id) }); await saveSettings(); viewSettings(); } }, 'Remove')))),
+    h('form', { class: 'form card', onsubmit: async (e) => {
+      e.preventDefault();
+      const srv = { id: uid('s'), name: mname.value.trim(), url: murl.value.trim(), risk: mrisk.value };
+      if (!srv.name || !srv.url) return say('Give the app a name and an address.');
+      if (mtok.value.trim()) await store.set(`secret:mcp:${srv.id}`, mtok.value.trim());
+      await engine.applySettings({ mcp: [...S.mcp, srv] });
+      say('Connecting...');
+      await engine.connectMcp();
+      await saveSettings(); viewSettings();
+    } }, field('Name', mname), field('Address', murl), field('Token', mtok), field('How careful', mrisk), h('button', { class: 'btn', type: 'submit' }, 'Connect')),
+
+    h('h2', {}, 'Jini Core'),
+    h('p', { class: 'muted' }, 'Core is the always-on part: it runs on a computer you own, keeps missions and routines going while your phone sleeps, and waits for your approval here. Start it with: node core/main.js'),
+    h('form', { class: 'form', onsubmit: async (e) => {
+      e.preventDefault();
+      try {
+        if (ctok.value.trim()) await store.set('secret:core-token', ctok.value.trim());
+        await store.set('core:url', curl.value.trim());
+        const c = await loadCore();
+        if (!c) return say('Add the address and token.');
+        const st = await c.state();
+        say(`Connected. Core uses ${st.provider}, has ${st.pending} waiting for you and ${st.missions.length} missions.`);
+        ctok.value = '';
+      } catch (err) { say(err.message); }
+    } }, field('Core address', curl), field('Access token', ctok), h('button', { class: 'btn', type: 'submit' }, 'Connect')),
+    core ? h('div', { class: 'row' },
+      h('button', { class: 'btn small quiet', type: 'button', onclick: async () => { try { if (pass.value.length < 8) return say('Type a vault passphrase below first.'); await core.pushVault(await exportVault(store, pass.value)); say('Saved your vault to Core.'); } catch (err) { say(err.message); } } }, 'Send my vault to Core'),
+      h('button', { class: 'btn small quiet', type: 'button', onclick: async () => { try { if (!confirm('Restoring replaces what is on this device. Continue?')) return; await importVault(store, await core.pullVault(), pass.value); afterRestore(); } catch (err) { say(err.message); } } }, 'Get my vault from Core')) : null,
+
     h('h2', {}, 'Your data'),
-    h('p', { class: 'muted' }, 'A vault is one encrypted file with your memories, notes, tasks, skills and Log. Keep it somewhere safe. Only the passphrase opens it.'),
-    h('div', { class: 'form' }, h('label', {}, 'Passphrase', pass),
+    h('p', { class: 'muted' }, 'A vault is one encrypted file with your memories, notes, tasks, files, skills, rules and Log. Keep it somewhere safe. Only the passphrase opens it.'),
+    h('div', { class: 'form' }, field('Passphrase', pass),
       h('button', { class: 'btn', type: 'button', onclick: async () => {
         try {
           const v = await exportVault(store, pass.value);
           const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(v)], { type: 'application/json' })), download: `jini-vault-${new Date().toISOString().slice(0, 10)}.json` });
           document.body.append(a); a.click(); a.remove();
-          say('Vault saved to your downloads. Your API key is not in it.');
+          say('Vault saved to your downloads. Your API keys are not in it.');
         } catch (e) { say(e.message); }
       } }, 'Save a vault file'),
-      h('label', {}, 'Restore from a vault file', file),
+      field('Restore from a vault file', file),
       h('button', { class: 'btn quiet', type: 'button', onclick: async () => {
         try {
           if (!file.files[0]) throw new Error('Choose a vault file first.');
           if (!confirm('Restoring replaces what is on this device. Continue?')) return;
-          const r = await importVault(store, JSON.parse(await file.files[0].text()), pass.value);
-          journal.reset();
-          say(`Restored ${r.restoredKeys} items. Reloading.`);
-          setTimeout(() => location.reload(), 600);
+          await importVault(store, JSON.parse(await file.files[0].text()), pass.value);
+          afterRestore();
         } catch (e) { say(e.message); }
       } }, 'Restore')),
     msg,
     h('h2', {}, 'About'),
     h('p', { class: 'muted' }, 'Jini is open source (MIT). Your data lives in this browser. No account, no tracking.'));
-  mode.addEventListener('change', async () => { gate.setMode(mode.value); await saveSettings(); say('Approval mode saved.'); });
 }
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

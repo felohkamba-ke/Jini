@@ -53,6 +53,10 @@ The v0.1 you have now is the **trust layer** (approval, Log, undo, vault). Every
 - Encrypted sync between your devices.
 - Phone app (Android first), desktop app.
 
+## Status
+Done and tested: approval gate, Log, undo, vault, rules, spending limits, streaming, secret hiding, files, code runner, web search, MCP, missions, specialists, checker, skill suggestions, memory expiry and correction, Jini Core with notifications and vault sync.
+Next: Android app, voice, plugin store, more specialist teamwork, better search.
+
 ## Build order
 1. **v0.2 Brain:** streaming, planner, spending limits, better offline commands.
 2. **v0.3 Hands:** files, web search, code sandbox, MCP connections.

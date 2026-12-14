@@ -30,8 +30,20 @@ Write tools return an undo descriptor (`remove`, `restore`, `update`). It is sto
 ## Models
 All adapters take internal messages and return `{content, toolCalls}`. Add a provider by implementing `chat({messages, tools, signal})`.
 
+## v0.2 additions
+- `engine.js` assembles everything; the app and Core both use it.
+- `rules.js` runs before the gate and returns allow, ask or deny. Rules cannot loosen the gate. Settings changes are all-or-nothing.
+- `redact.js` strips key-shaped text before anything is written to the Log or sent back to the model.
+- `meter.js` wraps any model, counts tokens and cost per day, and refuses calls past your limit.
+- `sse.js` plus each adapter's `stream()` give live replies.
+- `files.js`, `sandbox.js`, `websearch.js`, `mcp.js` are the hands. Browser code runs in a Worker with network removed; Core runs code in a child process with Node's permission model (no files, no spawning, no environment).
+- `missions.js`, `profiles.js`: plan, approve, run with budgets and checkpoints, checker review. Every tool step still goes through `Agent.callTool`, so the gate and Log apply.
+- `learn.js` finds repeated action sequences in the Log and suggests skills.
+- `core/` is the server: token auth with rate limiting, approvals queue, background routines and missions, ntfy notifier, encrypted vault sync with revision checks, static app hosting limited to app files.
+
 ## Not done yet
-- Background routines (needs a server or a native wrapper).
-- Streaming replies.
+- Android app and desktop app wrappers.
+- Specialists calling each other during a mission.
+- Embedding-based search (today: TF-IDF with typo tolerance).
 - Voice.
 - Sandboxed code running.
