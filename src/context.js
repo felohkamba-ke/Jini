@@ -1,161 +1,63 @@
-// Builds the memory part of the prompt and searches across everything Jini stores.
-// Context minimisation: only things that match the query go in, best first, until the budget is full.
-// Every line starts with an id like [memory:m1a2b3] so the answer can cite where a claim came from.
+// Builds exactly the context a question needs, no more (context minimisation), with ids so Jini can cite its sources.
+// Also: one search box across everything Jini knows.
 
 import { rank } from './search.js';
-import { clip } from './util.js';
-import { norm } from './entities.js';
 
-const STOP = new Set('the and for with what when where who how about does did was are you your this that have has from into any all can tell show give'.split(' '));
-const LINE_MAX = 300;
-const WEIGHT = { entityFact: 3, fact: 2.2, memory: 2, task: 1.6, note: 1.4, skill: 1.1, lesson: 1 };
+const live = (m, now) => !m.expires || new Date(m.expires) > now;
+const lc = (s) => String(s).toLowerCase();
 
-const day = (iso) => (iso ? String(iso).slice(0, 10) : null);
+export async function buildContext({ query, coremem, facts, entities, memory, notes, tasks, lessons, budgetChars = 3000, now = () => new Date() }) {
+  const used = [];
+  const blocks = [];
+  let left = budgetChars;
+  const push = (title, lines) => {
+    const kept = [];
+    for (const l of lines) { if (l.text.length + 2 > left) break; left -= l.text.length + 2; kept.push(l.text); if (l.id) used.push(l.id); }
+    if (kept.length) blocks.push(title ? `${title}\n${kept.map((k) => '- ' + k).join('\n')}` : kept.join('\n'));
+  };
 
-export function describeFact(f, name) {
-  const span = f.validTo ? `${day(f.validFrom)} to ${day(f.validTo)}` : `since ${day(f.validFrom)}`;
-  const tag = f.source === 'inferred' ? 'inferred, not confirmed' : f.source;
-  const prov = f.provenance?.journalSeq !== undefined ? `, journal #${f.provenance.journalSeq}` : '';
-  const conflict = f.conflict ? ', CONFLICTS with another fact' : '';
-  return `${name ?? f.entity} - ${f.attribute}: ${typeof f.value === 'string' ? f.value : JSON.stringify(f.value)} (${span}; ${tag}${prov}${conflict})`;
-}
-
-async function entityName(entities, id) {
-  const e = entities ? await entities.get(id).catch(() => null) : null;
-  return e?.name ?? id;
-}
-
-// Entities the query talks about, including by nickname or with a typo.
-async function mentioned(entities, query) {
-  const ids = new Set();
-  if (!entities) return ids;
-  const words = norm(query).split(' ').filter((w) => w && !STOP.has(w));
-  const phrases = [...words, ...words.slice(1).map((w, i) => `${words[i]} ${w}`)];
-  for (const p of phrases) {
-    const r = await entities.resolve(p, { threshold: 0.6 });
-    if (r) { ids.add(r.entity.id); for (const a of r.alternatives || []) ids.add(a.id); }
-  }
-  return ids;
-}
-
-export async function buildContext({ query = '', coremem, facts, entities, memory, notes, tasks, skills, lessons = [], budgetChars = 3000, now = () => new Date() }) {
-  const at = typeof now === 'function' ? now() : now;
-  const items = [];
-  const out = [];
-  let used = 0;
-  const push = (line) => { out.push(line); used += line.length + 1; };
-
-  // Core memory is always in, but still inside the budget.
-  const head = 'Memory (owner data, may be out of date; cite ids in [brackets] when you rely on one):';
-  push(head);
-  let coreInfo = { chars: 0, clipped: false };
   const core = coremem ? await coremem.render() : '';
-  if (core) {
-    const room = Math.max(0, budgetChars - used - 8);
-    const text = core.length <= room ? core : core.slice(0, Math.max(0, room - 1)) + '…';
-    if (text) { push('[core]\n' + text); coreInfo = { chars: text.length, clipped: text.length < core.length }; }
-  }
+  if (core && core.length < left) { blocks.push(core); left -= core.length; }
 
-  const cands = [];
-  const add = (source, id, text, weight, pos) => cands.push({ source, id: `${source}:${id}`, text: clip(text, LINE_MAX), score: weight / (1 + pos) });
-  const q = String(query);
-
-  if (q.trim()) {
-    const about = await mentioned(entities, q);
-    if (facts) {
-      const cur = await facts.asOf(at);
-      const rows = [];
-      for (const f of cur) {
-        const ent = entities ? await entities.get(f.entity).catch(() => null) : null;
-        const name = ent?.name ?? f.entity;
-        rows.push({ f, name, hit: ent ? about.has(ent.id) : false, text: `${name} ${(ent?.aliases || []).join(' ')} ${f.attribute} ${f.value}` });
-      }
-      rows.filter((r) => r.hit).forEach((r, i) => add('fact', r.f.id, describeFact(r.f, r.name), WEIGHT.entityFact, i));
-      const seen = new Set(rows.filter((r) => r.hit).map((r) => r.f.id));
-      rank(rows.filter((r) => !seen.has(r.f.id)), q, (r) => r.text, 5).forEach((r, i) => add('fact', r.f.id, describeFact(r.f, r.name), WEIGHT.fact, i));
+  if (entities && facts) {
+    const q = lc(query);
+    const hits = (await entities.all()).filter((e) => [e.name, ...(e.aliases || [])].some((n) => n.length > 1 && new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(q)));
+    const lines = [];
+    for (const e of hits.slice(0, 4)) {
+      const open = (await facts.all()).filter((f) => !f.validTo && !f.proposed && !f.retracted && lc(f.entity) === lc(e.name));
+      lines.push({ id: e.id, text: `[${e.id}] ${e.name}${e.aliases?.length ? ` (also ${e.aliases.join(', ')})` : ''}${open.length ? ': ' + open.map((f) => `${f.attribute} = ${f.value}`).join('; ') : ''}` });
     }
-    if (memory) {
-      const all = (await memory.all()).filter((m) => !m.expires || new Date(m.expires) > at);
-      rank(all, q, (m) => m.text + ' ' + (m.tags || []).join(' '), 5).forEach((m, i) => add('memory', m.id, m.text, WEIGHT.memory, i));
-    }
-    if (tasks) {
-      const open = (await tasks.all()).filter((t) => t.status === 'open');
-      rank(open, q, (t) => t.title, 3).forEach((t, i) => add('task', t.id, `${t.title}${t.due ? ` (due ${t.due})` : ''}`, WEIGHT.task, i));
-    }
-    if (notes) {
-      rank(await notes.all(), q, (n) => n.title + ' ' + n.body, 3).forEach((n, i) => add('note', n.id, `${n.title}: ${clip(n.body, 160)}`, WEIGHT.note, i));
-    }
-    if (skills) {
-      const list = typeof skills.all === 'function' ? await skills.all() : skills;
-      rank(list, q, (s) => s.name + ' ' + s.description, 2).forEach((s, i) => add('skill', s.name, `${s.name}: ${s.description}`, WEIGHT.skill, i));
-    }
-    if (lessons.length) {
-      const ls = lessons.map((l, i) => (typeof l === 'string' ? { id: `l${i}`, text: l } : l));
-      rank(ls, q, (l) => l.text, 2).forEach((l, i) => add('lesson', l.id, l.text, WEIGHT.lesson, i));
-    }
+    push('People and things mentioned:', lines);
   }
-
-  cands.sort((a, b) => b.score - a.score);
-  let dropped = 0;
-  const lines = [];
-  for (const c of cands) {
-    const line = `- [${c.id}] ${c.text}`;
-    if (used + line.length + 1 > budgetChars) { dropped++; continue; }
-    if (!lines.length) push('Relevant to this request:');
-    if (used + line.length + 1 > budgetChars) { dropped++; continue; }
-    push(line);
-    lines.push(c);
-    items.push({ id: c.id, source: c.source, chars: line.length });
+  if (facts) {
+    const open = (await facts.all()).filter((f) => !f.validTo && !f.proposed && !f.retracted);
+    push('Facts:', rank(open, query, (f) => `${f.entity} ${f.attribute} ${f.value}`, 5).map((f) => ({ id: f.id, text: `[${f.id}] ${f.entity}: ${f.attribute} = ${f.value}${f.source === 'inferred' ? ' (a guess)' : ''}` })));
   }
-  // The header line alone is not worth sending.
-  let text = out.join('\n');
-  if (!core && !items.length) text = '';
-  if (text.length > budgetChars) text = text.slice(0, budgetChars);
-  return { text, chars: text.length, budget: budgetChars, items, ids: items.map((i) => i.id), core: coreInfo, dropped };
+  if (memory) push('Memories:', rank((await memory.all()).filter((m) => live(m, now())), query, (m) => m.text + ' ' + (m.tags || []).join(' '), 6).map((m) => ({ id: m.id, text: `[${m.id}] ${m.text}` })));
+  if (tasks) push('Open tasks:', rank((await tasks.all()).filter((t) => t.status !== 'done'), query, (t) => t.title, 3).map((t) => ({ id: t.id, text: `[${t.id}] ${t.title}${t.due ? ' (due ' + t.due + ')' : ''}` })));
+  if (notes) push('Notes:', rank(await notes.all(), query, (n) => `${n.title} ${n.body}`, 3).map((n) => ({ id: n.id, text: `[${n.id}] ${n.title}` })));
+  if (lessons) push('', (await lessons.relevant(query, 3)).map((l) => ({ id: l.id, text: lessons.promptBlock([l]).split('\n').slice(-1)[0].replace(/^- /, 'Lesson: ') })));
+  return { text: blocks.join('\n\n'), used, budgetLeft: left };
 }
 
-const summarise = (e) => {
-  const d = e.data && typeof e.data === 'object' ? e.data : {};
-  const bits = [d.name, d.text, d.title, d.reason, d.content].filter((x) => typeof x === 'string');
-  return `${e.kind} ${bits.join(' ') || clip(JSON.stringify(d), 160)}`.trim();
-};
-
-// Search everything with one ranking. engine is engine-like: { memory, notes, tasks, facts?, entities?, store?, journal? }.
-export async function universalSearch(engine, query, { limit = 8, now = () => new Date() } = {}) {
-  const q = String(query || '').trim();
-  if (!q) return [];
-  const at = typeof now === 'function' ? now() : now;
-  let expanded = q;
-  if (engine.entities) {
-    // "Mama" also searches for "Mum" when they are the same person.
-    for (const w of norm(q).split(' ').filter((x) => x.length > 2 && !STOP.has(x))) {
-      const r = await engine.entities.resolve(w, { threshold: 0.6 });
-      if (r) expanded += ' ' + engine.entities.names(r.entity).join(' ');
-    }
+export async function universalSearch({ store, memory, notes, tasks, facts, entities, journal }, query, { perSource = 4, limit = 15 } = {}) {
+  const groups = [];
+  const add = (source, items, textOf, labelOf) => groups.push(rank(items, query, textOf, perSource).map((x) => ({ source, id: x.id || x.key, text: labelOf(x) })));
+  if (memory) add('memory', await memory.all(), (m) => m.text, (m) => m.text);
+  if (notes) add('note', await notes.all(), (n) => `${n.title} ${n.body}`, (n) => n.title);
+  if (tasks) add('task', await tasks.all(), (t) => t.title, (t) => `${t.title}${t.status === 'done' ? ' (done)' : ''}`);
+  if (facts) add('fact', (await facts.all()).filter((f) => !f.retracted), (f) => `${f.entity} ${f.attribute} ${f.value}`, (f) => `${f.entity}: ${f.attribute} = ${f.value}${f.validTo ? ' (was)' : ''}`);
+  if (entities) add('entity', await entities.all(), (e) => [e.name, ...(e.aliases || [])].join(' '), (e) => e.name);
+  if (store) {
+    const files = [];
+    for (const k of await store.keys('file:')) { const v = await store.get(k); files.push({ key: k.slice(5), text: typeof v === 'string' ? v : v?.content ?? '' }); }
+    add('file', files, (f) => `${f.key} ${f.text}`, (f) => f.key);
   }
-  const docs = [];
-  if (engine.memory) for (const m of await engine.memory.all()) {
-    if (!m.expires || new Date(m.expires) > at) docs.push({ source: 'memory', id: m.id, title: clip(m.text, 60), text: m.text + ' ' + (m.tags || []).join(' '), snippet: clip(m.text, 200) });
+  if (journal) {
+    const msgs = (await journal.find((e) => e.kind === 'user.msg' || e.kind === 'assistant.msg')).map((e) => ({ key: `log#${e.seq}`, text: e.data.text }));
+    add('chat', msgs.slice(-500), (m) => m.text, (m) => m.text.slice(0, 120));
   }
-  if (engine.notes) for (const n of await engine.notes.all()) docs.push({ source: 'note', id: n.id, title: n.title, text: `${n.title} ${n.body}`, snippet: clip(n.body || n.title, 200) });
-  if (engine.tasks) for (const t of await engine.tasks.all()) docs.push({ source: 'task', id: t.id, title: t.title, text: t.title, snippet: `${t.title} (${t.status}${t.due ? `, due ${t.due}` : ''})` });
-  if (engine.facts) {
-    for (const f of await engine.facts.all()) {
-      if (f.retracted) continue;
-      const ent = engine.entities ? await engine.entities.get(f.entity).catch(() => null) : null;
-      const name = ent?.name ?? f.entity;
-      const past = f.validTo && f.validTo <= at.toISOString();
-      docs.push({ source: 'fact', id: f.id, title: `${name} ${f.attribute}`, text: `${name} ${(ent?.aliases || []).join(' ')} ${f.attribute} ${f.value}`, snippet: describeFact(f, name) + (past ? ' [past]' : '') });
-    }
-  }
-  if (engine.store) for (const k of await engine.store.keys('file:')) {
-    const f = await engine.store.get(k);
-    if (f) docs.push({ source: 'file', id: f.path || k.slice(5), title: f.path || k.slice(5), text: `${f.path || k} ${f.content || ''}`, snippet: clip(f.content || '', 200) });
-  }
-  if (engine.journal) {
-    await engine.journal.load();
-    for (const e of engine.journal.entries.slice(-500)) docs.push({ source: 'journal', id: String(e.seq), title: `${e.kind} #${e.seq}`, text: summarise(e), snippet: clip(summarise(e), 200) });
-  }
-  const hits = rank(docs, expanded, (d) => d.text, limit);
-  return hits.map((d, i) => ({ source: d.source, id: d.id, ref: `${d.source}:${d.id}`, title: d.title, snippet: d.snippet, score: Number((1 - i / Math.max(hits.length, 1)).toFixed(3)) }));
+  const out = [];
+  for (let i = 0; i < perSource; i++) for (const g of groups) if (g[i]) out.push(g[i]);
+  return out.slice(0, limit);
 }

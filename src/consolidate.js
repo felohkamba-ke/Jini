@@ -1,133 +1,57 @@
-// The daily review: looks over memories, notes and facts and PROPOSES tidy-ups in plain language.
-// It never changes anything by itself and never deletes without the owner applying a proposal.
-// Every applied proposal returns an undo, and removed memories are kept in that undo so they can come back.
+// The daily review: Jini tidies its own memory by PROPOSING changes. Nothing is applied until the owner says so,
+// and every applied change can be undone.
 
-import { kvRestore, packUndo } from './facts.js';
-import { norm } from './entities.js';
+const norm = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
+const DAY = 864e5;
 
-const STALE_GUESS_DAYS = 60;
-const hash = (s) => { let h = 5381; for (const c of s) h = ((h * 33) ^ c.charCodeAt(0)) >>> 0; return h.toString(36); };
-const tokens = (s) => new Set(norm(s).split(' ').filter((w) => w.length > 2));
-const jaccard = (a, b) => {
-  if (!a.size || !b.size) return 0;
-  let hit = 0;
-  for (const t of a) if (b.has(t)) hit++;
-  return hit / (a.size + b.size - hit);
-};
-const prop = (kind, key, summary, why, action) => ({ id: `${kind}-${hash(key)}`, kind, summary, why, action });
-
-// "my phone is a Pixel 8" / "I live in Nairobi" -> { attribute, value }
-export function extractClaims(text) {
+export async function dailyReview({ memory, facts, now = () => new Date() }) {
+  const items = await memory.all();
   const out = [];
-  for (const raw of String(text).split(/[.!?\n]+/)) {
-    const s = raw.trim();
-    let m;
-    if ((m = s.match(/^my ([a-z][a-z' -]{1,30}?) (?:is|are) (.{1,60})$/i))) out.push({ attribute: m[1].toLowerCase(), value: m[2].trim() });
-    else if ((m = s.match(/^i (live in|work at|study at|drive) (.{1,60})$/i))) out.push({ attribute: m[1].toLowerCase(), value: m[2].trim() });
+
+  const byText = new Map();
+  for (const m of items) byText.set(norm(m.text), [...(byText.get(norm(m.text)) || []), m]);
+  for (const [t, g] of byText) if (g.length > 1 && t) out.push({ id: `dup:${g[0].id}`, kind: 'merge-duplicates', text: `"${g[0].text}" is saved ${g.length} times. Keep one.`, keep: g[0].id, drop: g.slice(1).map((x) => x.id) });
+
+  for (const m of items) {
+    const age = now() - new Date(m.created || 0);
+    if (/\b(today|tonight|tomorrow|this (week|morning|afternoon)|right now)\b/i.test(m.text) && age > 7 * DAY && !m.expires) {
+      out.push({ id: `stale:${m.id}`, kind: 'expire-stale', text: `"${m.text}" sounds temporary and is over a week old. Remove it?`, drop: [m.id] });
+    }
+    const mm = m.text.match(/^my ([a-z ]{2,30}?) is (.{1,80})$/i);
+    if (mm && facts) out.push({ id: `promote:${m.id}`, kind: 'promote-fact', text: `Turn "${m.text}" into a tracked fact (so changes keep their history)?`, fact: { entity: 'me', attribute: mm[1].trim(), value: mm[2].trim().replace(/\.$/, '') }, from: m.id });
+  }
+
+  if (facts) for (const c of await facts.contradictions()) {
+    out.push(c.kind === 'proposed-differs'
+      ? { id: `conf:${c.fact.id}`, kind: 'confirm-inferred', text: `Jini guessed ${c.fact.entity}'s ${c.fact.attribute} is "${c.fact.value}". Is that right?`, factId: c.fact.id }
+      : { id: `two:${c.facts[0].id}`, kind: 'two-open', text: `Two different answers for ${c.facts[0].entity}'s ${c.facts[0].attribute}.`, factIds: c.facts.map((f) => f.id) });
   }
   return out;
 }
 
-export async function dailyReview({ memory, facts, notes, now = () => new Date() }) {
-  const at = typeof now === 'function' ? now() : now;
-  const iso = at.toISOString();
-  const proposals = [];
-  const mems = memory ? (await memory.all()).slice(0, 500) : [];
-
-  // 1. Expired memories.
-  const expiredIds = new Set();
-  for (const m of mems) {
-    if (m.expires && m.expires <= iso) {
-      expiredIds.add(m.id);
-      proposals.push(prop('expire-memory', m.id, `This memory has passed its end date: "${m.text}". Remove it?`, `It was set to expire on ${m.expires.slice(0, 10)}.`, { type: 'remove-memory', id: m.id }));
-    }
+// Applies one proposal. Returns { summary, undo } where undo is a list of store-level steps.
+export async function applyProposal(p, { memory, facts }) {
+  if (p.kind === 'merge-duplicates' || p.kind === 'expire-stale') {
+    const removed = [];
+    for (const id of p.drop) { const item = await memory.get(id); if (item) { removed.push(item); await memory.remove(id); } }
+    return { summary: `Removed ${removed.length} item(s).`, undo: { coll: 'memory', restore: removed } };
   }
-
-  // 2. Duplicate memories (newer one folds into the older one).
-  const live = mems.filter((m) => !expiredIds.has(m.id)).sort((a, b) => (a.created < b.created ? -1 : 1));
-  const gone = new Set();
-  const toks = new Map(live.map((m) => [m.id, tokens(m.text)]));
-  for (let i = 0; i < live.length; i++) {
-    if (gone.has(live[i].id)) continue;
-    for (let j = i + 1; j < live.length; j++) {
-      if (gone.has(live[j].id)) continue;
-      const same = norm(live[i].text) === norm(live[j].text) || (toks.get(live[i].id).size >= 3 && jaccard(toks.get(live[i].id), toks.get(live[j].id)) >= 0.85);
-      if (!same) continue;
-      gone.add(live[j].id);
-      proposals.push(prop('merge-duplicates', live[i].id + live[j].id, `Two memories say nearly the same thing: "${live[i].text}" and "${live[j].text}". Keep one?`, 'They match almost word for word. The newer one would be removed and its tags added to the older one.', { type: 'remove-memory', id: live[j].id, keepId: live[i].id }));
-    }
+  if (p.kind === 'promote-fact') {
+    const r = await facts.assert({ ...p.fact, source: 'owner', provenance: { memoryId: p.from } });
+    return { summary: `Saved fact: ${p.fact.attribute} = ${p.fact.value}.`, undo: { coll: 'fact', remove: [r.fact.id], reopen: r.closed ? [r.closed] : [] } };
   }
-
-  // 3. Repeated mentions -> propose an inferred fact (never an owner fact).
-  if (facts) {
-    const seen = new Map();
-    const sources = [...live.map((m) => ({ ref: `memory:${m.id}`, text: m.text })), ...(notes ? (await notes.all()).slice(0, 200).map((n) => ({ ref: `note:${n.id}`, text: `${n.title}. ${n.body}` })) : [])];
-    for (const src of sources) {
-      for (const c of extractClaims(src.text)) {
-        const k = c.attribute + '\u0000' + norm(c.value);
-        const e = seen.get(k) || seen.set(k, { ...c, refs: new Set() }).get(k);
-        e.refs.add(src.ref);
-      }
-    }
-    const current = await facts.asOf(at, { entity: 'owner' });
-    for (const c of seen.values()) {
-      if (c.refs.size < 2) continue;
-      if (current.some((f) => f.attribute.toLowerCase() === c.attribute && norm(f.value) === norm(c.value))) continue;
-      const refs = [...c.refs];
-      proposals.push(prop('promote-fact', c.attribute + c.value, `You mentioned "${c.attribute}: ${c.value}" ${refs.length} times. Save it as a fact? It will be marked as a guess until you confirm it.`, `Seen in ${refs.join(', ')}.`, { type: 'assert-fact', entity: 'owner', attribute: c.attribute, value: c.value, source: 'inferred', provenance: { note: `repeated in ${refs.join(', ')}` } }));
-    }
-
-    // 4. Old guesses nobody confirmed.
-    for (const f of await facts.all()) {
-      if (f.retracted || f.validTo !== null || f.source !== 'inferred') continue;
-      const age = (at - new Date(f.validFrom)) / 86_400_000;
-      if (age >= STALE_GUESS_DAYS) proposals.push(prop('expire-fact', f.id, `A guess has gone unconfirmed for ${Math.floor(age)} days: ${f.entity} ${f.attribute} = ${f.value}. Mark it as no longer current?`, 'Guesses that are never confirmed should not stay forever. It stays in history.', { type: 'close-fact', id: f.id }));
-    }
-
-    // 5. Contradictions.
-    for (const c of await facts.contradictions()) {
-      const [keep, ...others] = c.facts;
-      const list = c.facts.map((f) => `"${f.value}" (${f.label})`).join(' vs ');
-      proposals.push(prop('contradiction', c.facts.map((f) => f.id).join(), `${c.entity} ${c.attribute} has conflicting values: ${list}. Keep "${keep.value}"?`, 'Two facts claim to be true at the same time. The most trusted one is suggested.', { type: 'resolve-contradiction', keep: keep.id, close: others.map((f) => f.id) }));
-    }
+  if (p.kind === 'confirm-inferred') {
+    const f = await facts.coll.get(p.factId);
+    const open = await facts.open(f.entity, f.attribute);
+    await facts.promote(p.factId);
+    return { summary: 'Confirmed.', undo: { coll: 'fact', restore: [f, ...open] } };
   }
-  return proposals;
+  throw new Error('This kind of proposal needs you to decide it by hand.');
 }
 
-// Carries out one proposal the owner agreed to. Returns { summary, undo }.
-export async function applyProposal({ proposal, memory, facts, now = () => new Date() }) {
-  const a = proposal?.action;
-  if (!a) throw new Error('That proposal has nothing to apply.');
-  const at = typeof now === 'function' ? now() : now;
-  if (a.type === 'remove-memory') {
-    const item = await memory.get(a.id);
-    if (!item) throw new Error('That memory is already gone.');
-    const ops = [kvRestore(memory.key(a.id), item)];
-    if (a.keepId) {
-      const keep = await memory.get(a.keepId);
-      if (keep) {
-        ops.push(kvRestore(memory.key(keep.id), keep));
-        await memory.update(keep.id, { tags: [...new Set([...(keep.tags || []), ...(item.tags || [])])].slice(0, 8) });
-      }
-    }
-    await memory.remove(a.id);
-    return { summary: `Removed "${item.text}". Undo brings it back.`, undo: packUndo(ops) };
-  }
-  if (a.type === 'close-fact') {
-    const r = await facts.close(a.id, at);
-    return { summary: `Marked ${r.fact.entity} ${r.fact.attribute} = ${r.fact.value} as no longer current.`, undo: r.undo };
-  }
-  if (a.type === 'assert-fact') {
-    const r = await facts.assert({ entity: a.entity, attribute: a.attribute, value: a.value, source: a.source || 'inferred', provenance: a.provenance, validFrom: at });
-    return { summary: `Saved "${a.attribute}: ${a.value}" as a guess (not confirmed).`, undo: r.undo };
-  }
-  if (a.type === 'resolve-contradiction') {
-    const ops = [];
-    for (const id of a.close) {
-      const r = await facts.close(id, at);
-      ops.push(r.undo);
-    }
-    return { summary: `Kept one value and marked ${a.close.length} conflicting fact(s) as no longer current.`, undo: packUndo(ops) };
-  }
-  throw new Error(`Unknown proposal type "${a.type}".`);
+export async function undoProposal(undo, { memory, facts }) {
+  const coll = undo.coll === 'memory' ? memory : facts.coll;
+  for (const item of undo.restore || []) await coll.put(item);
+  for (const item of undo.reopen || []) await coll.put(item);
+  for (const id of undo.remove || []) await coll.remove(id);
 }

@@ -17,6 +17,18 @@ function similar(a, b) {
   return hit / (A.size + B.size - hit);
 }
 
+// Edit distance that counts a swapped pair of letters ("brkae" -> "brake") as one mistake.
+function editDistance(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+  }
+  return d[a.length][b.length];
+}
+
 export function rank(items, query, textOf, limit = 5) {
   const words = [...new Set(tokenize(query).filter((w) => w.length > 1))];
   if (!words.length) return [];
@@ -39,6 +51,7 @@ export function rank(items, query, textOf, limit = 5) {
           let best = 0;
           for (const t of new Set(toks)) if (t.length >= 4) best = Math.max(best, similar(w, t));
           if (best >= 0.4) score += 0.25 * best * idf;
+          else if ([...new Set(toks)].some((t) => t.length >= 4 && editDistance(w, t, w.length >= 7 ? 2 : 1) <= (w.length >= 7 ? 2 : 1))) score += 0.2 * idf;
         }
       }
       return { item, score };

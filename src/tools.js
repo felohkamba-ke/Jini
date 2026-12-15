@@ -45,6 +45,7 @@ export class Toolbox {
     this.tools = new Map(tools.map((t) => [t.name, t]));
     this.collections = collections;
     this.store = store;
+    this.undoHandlers = [];
   }
 
   add(tools) {
@@ -73,6 +74,7 @@ export class Toolbox {
   }
 
   async applyUndo(undo) {
+    for (const h of this.undoHandlers) if (await h(undo)) return;
     if (undo.op === 'kv-set') return this.store.set(undo.key, undo.value);
     if (undo.op === 'kv-delete') return this.store.delete(undo.key);
     const coll = this.collections[undo.coll];
