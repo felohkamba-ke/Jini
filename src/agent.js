@@ -28,12 +28,16 @@ function wrapResult(name, body) {
 }
 
 export class Agent {
-  constructor({ model, toolbox, gate, journal, memory, maxSteps = MAX_STEPS, onEvent = () => {}, now = () => new Date(), redact = null }) {
-    Object.assign(this, { model, toolbox, gate, journal, memory, maxSteps, onEvent, now, redact });
+  constructor({ model, toolbox, gate, journal, memory, maxSteps = MAX_STEPS, onEvent = () => {}, now = () => new Date(), redact = null, observe = null }) {
+    Object.assign(this, { model, toolbox, gate, journal, memory, maxSteps, onEvent, now, redact, observe });
   }
 
   setModel(model) {
     this.model = model;
+  }
+
+  note(name, outcome) {
+    try { const p = this.observe?.(name, outcome); if (p?.catch) p.catch(() => {}); } catch { /* observers never break actions */ }
   }
 
   fail(content) {
@@ -66,11 +70,14 @@ export class Agent {
       decision.how === 'auto' ? 'policy' : 'owner',
     );
     if (!decision.allowed) {
+      this.note(name, decision.how === 'denied' ? 'denied' : 'blocked');
+      if (decision.how === 'locked') return { ok: false, denied: true, data: { denied: true, locked: true, reason: decision.reason }, content: decision.reason };
       this.onEvent({ type: 'denied', seq: proposed.seq, name });
       const content = decision.how === 'rule' ? `A rule the owner set blocks this action. ${decision.reason}` : 'The owner did not allow this action.';
       return { ok: false, denied: true, data: { denied: true, ...(decision.reason ? { reason: decision.reason } : {}) }, content };
     }
 
+    this.note(name, 'approved');
     try {
       const out = await tool.run(args);
       const json = JSON.stringify(out.result ?? null);
@@ -90,6 +97,7 @@ export class Agent {
       };
     } catch (e) {
       await this.journal.append('tool.error', { ref: proposed.seq, name, message: String(e.message || e) });
+      this.note(name, 'error');
       this.onEvent({ type: 'error', name, message: String(e.message || e) });
       return this.fail(String(e.message || e));
     }
@@ -101,6 +109,7 @@ export class Agent {
     const [already] = await this.journal.find((e) => e.kind === 'tool.undo' && e.data.ref === seq);
     if (already) throw new Error('That action was already undone.');
     await this.toolbox.applyUndo(entry.data.undo);
+    this.note(entry.data.name, 'undone');
     await this.journal.append('tool.undo', { ref: seq, name: entry.data.name }, 'owner');
     return { name: entry.data.name };
   }

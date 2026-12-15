@@ -16,6 +16,11 @@ import { Scheduler } from './scheduler.js';
 import { Missions } from './missions.js';
 import { McpClient, mcpTools } from './mcp.js';
 import { uid } from './util.js';
+import { analyzeRisk } from './risk.js';
+import { TrustLedger } from './trust.js';
+import { DataLedger } from './ledger.js';
+import { Quarantine } from './quarantine.js';
+import { scan as guardianScan } from './guardian.js';
 
 export const DEFAULT_SETTINGS = {
   provider: 'offline', baseUrl: '', model: '', mode: 'ask', allow: [], rules: [],
@@ -24,8 +29,12 @@ export const DEFAULT_SETTINGS = {
   mcp: [], // [{ id, name, url, risk }]  (tokens live in secret:mcp:<id>)
 };
 
-export async function createEngine({ store, fetchImpl, askOwner, now = () => new Date(), settings = {}, onEvent = () => {} }) {
+export async function createEngine({ store, fetchImpl: rawFetch, askOwner, now = () => new Date(), settings = {}, onEvent = () => {} }) {
   const s = { ...DEFAULT_SETTINGS, ...settings };
+  const ledger = new DataLedger(store, now);
+  const fetchImpl = rawFetch ? ledger.wrapFetch(rawFetch) : rawFetch;
+  const trust = new TrustLedger(store, now);
+  const quarantine = new Quarantine({ store, now });
   const c = (n) => new Collection(store, n, () => uid(n[0]));
   const memory = c('memory'), notes = c('notes'), tasks = c('tasks');
   const secrets = async () => Promise.all((await store.keys('secret:')).map((k) => store.get(k)));
@@ -39,18 +48,25 @@ export async function createEngine({ store, fetchImpl, askOwner, now = () => new
     return journal.entries.filter((e) => e.kind === 'tool.result' && e.data.name === name && new Date(e.ts).toDateString() === day).length;
   };
   const rules = new RuleSet(s.rules);
-  const gate = new Gate({ mode: s.mode, allow: s.allow, askOwner, rules, countToday, now });
+  const knownHosts = { set: new Set(), at: 0 };
+  const analyse = async (tool, args) => {
+    if (now().getTime() - knownHosts.at > 30000) { knownHosts.set = await ledger.knownHosts(); knownHosts.at = now().getTime(); }
+    return analyzeRisk(tool, args, { knownHosts: knownHosts.set, untrustedRecently: quarantine.recentlyUntrusted() });
+  };
+  const gate = new Gate({ mode: s.mode, allow: s.allow, askOwner, rules, countToday, now, analyse });
+  const savedLock = await store.get('safety:locked');
+  if (savedLock) gate.locked = savedLock;
   const toolbox = buildTools({
     memory, notes, tasks, fetchImpl, now, store,
     extra: handsTools({ store, fetchImpl, searchConfig: () => engine.settings.search }),
   });
-  const agent = new Agent({ model: new OfflineModel(), toolbox, gate, journal, memory, now, onEvent, redact });
+  const agent = new Agent({ model: new OfflineModel(), toolbox, gate, journal, memory, now, onEvent, redact, observe: (name, outcome) => outcome === 'blocked' ? null : trust.record(name, outcome) });
   const skills = new Skills(store);
   const scheduler = new Scheduler(store);
   const missions = new Missions({ store, agent, now, onEvent });
 
   const engine = {
-    settings: s, store, memory, notes, tasks, journal, meter, gate, rules, toolbox, agent, skills, scheduler, missions, redact, mcpErrors: {},
+    settings: s, ledger, trust, quarantine, store, memory, notes, tasks, journal, meter, gate, rules, toolbox, agent, skills, scheduler, missions, redact, mcpErrors: {},
 
     async setModel() {
       const apiKey = (await store.get('secret:apikey')) || '';
@@ -79,6 +95,33 @@ export async function createEngine({ store, fetchImpl, askOwner, now = () => new
     // What gets saved: settings plus the gate's "always allow" list and current rules. Never keys.
     exportSettings() {
       return { ...engine.settings, mode: gate.mode, allow: gate.allowedTools(), rules: rules.toJSON() };
+    },
+
+    get locked() { return gate.locked; },
+
+    // Kill switch. One call: strict mode, forget all "always allow", stop missions, lock every tool until the owner unlocks.
+    async panic(reason = 'Owner pressed the kill switch') {
+      gate.setMode('strict');
+      gate.allow.clear();
+      engine.settings.mode = 'strict';
+      engine.settings.allow = [];
+      for (const m of await missions.list()) if (['running', 'approved', 'planned', 'awaiting-approval'].includes(m.status)) { try { await missions.cancel(m.id); } catch { /* already stopped */ } }
+      gate.locked = { reason, since: now().toISOString() };
+      await store.set('safety:locked', gate.locked);
+      await journal.append('safety.locked', { reason }, 'owner');
+      return gate.locked;
+    },
+    async unlock() {
+      gate.locked = null;
+      await store.delete('safety:locked');
+      await journal.append('safety.unlocked', {}, 'owner');
+    },
+
+    // Guardian scan. On an alert it locks Jini (the owner lifts it).
+    async guard({ autoLock = true } = {}) {
+      const r = await guardianScan({ journal, ledger, meter, now });
+      if (r.level === 'alert' && autoLock && !gate.locked) await engine.panic('Guardian: ' + r.findings.filter((f) => f.level === 'alert').map((f) => f.text).join(' '));
+      return r;
     },
 
     // Connect (or reconnect) every MCP server the owner added.

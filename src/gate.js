@@ -15,9 +15,10 @@ export const MODES = {
 };
 
 export class Gate {
-  constructor({ mode = 'ask', allow = [], askOwner = null, rules = null, countToday = async () => 0, now = () => new Date() } = {}) {
+  constructor({ mode = 'ask', allow = [], askOwner = null, rules = null, countToday = async () => 0, now = () => new Date(), analyse = null } = {}) {
     if (!MODES[mode]) throw new Error(`Unknown approval mode "${mode}".`);
-    Object.assign(this, { rules, countToday, now });
+    Object.assign(this, { rules, countToday, now, analyse });
+    this.locked = null; // { reason, since } while the kill switch is on
     this.mode = mode;
     this.allow = new Set(allow);
     this.askOwner = askOwner; // async ({tool, args}) => 'once' | 'always' | 'deny'
@@ -41,19 +42,27 @@ export class Gate {
   }
 
   async check(tool, args) {
+    if (this.locked) return { allowed: false, how: 'locked', reason: `Jini is locked: ${this.locked.reason}` };
     const verdict = this.rules
       ? await this.rules.evaluate({ tool, args, now: this.now(), countToday: this.countToday })
       : { action: 'allow' };
     if (verdict.action === 'deny') return { allowed: false, how: 'rule', reason: verdict.reason };
-    const forced = verdict.action === 'ask';
-    if (!forced && !this.needsAsk(tool)) return { allowed: true, how: 'auto' };
+    let forced = verdict.action === 'ask';
+    let reason = verdict.reason;
+    // The risk analyser can only add questions, never remove them.
+    let risk = null;
+    if (this.analyse) {
+      try { risk = await this.analyse(tool, args); } catch { risk = null; }
+      if (risk && risk.level === 'high' && !forced) { forced = true; reason = reason || risk.reasons.join(' '); }
+    }
+    if (!forced && !this.needsAsk(tool)) return { allowed: true, how: 'auto', risk };
     if (typeof this.askOwner !== 'function') return { allowed: false, how: 'no-owner' };
-    const answer = await this.askOwner({ tool, args, reason: verdict.reason });
+    const answer = await this.askOwner({ tool, args, reason, risk });
     if (answer === 'always' && tool.risk !== 'external' && !forced) {
       this.allow.add(tool.name);
-      return { allowed: true, how: 'always' };
+      return { allowed: true, how: 'always', risk };
     }
-    if (answer === 'once' || answer === 'always') return { allowed: true, how: 'once' };
+    if (answer === 'once' || answer === 'always') return { allowed: true, how: 'once', risk };
     return { allowed: false, how: 'denied' };
   }
 }
