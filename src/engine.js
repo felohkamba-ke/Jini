@@ -21,6 +21,16 @@ import { TrustLedger } from './trust.js';
 import { DataLedger } from './ledger.js';
 import { Quarantine } from './quarantine.js';
 import { scan as guardianScan } from './guardian.js';
+import { Facts } from './facts.js';
+import { Entities } from './entities.js';
+import { CoreMemory } from './coremem.js';
+import { memoryV2Tools, applyMemoryUndo } from './memory-tools.js';
+import { buildContext, universalSearch } from './context.js';
+import { Lessons, lessonTools, detectCorrection } from './care/lessons.js';
+import { checkHealth } from './care/health.js';
+import { heal, undoHeal } from './care/heal.js';
+import { selfTest } from './care/selftest.js';
+import { analyseLog } from './care/improve.js';
 
 export const DEFAULT_SETTINGS = {
   provider: 'offline', baseUrl: '', model: '', mode: 'ask', allow: [], rules: [],
@@ -56,17 +66,24 @@ export async function createEngine({ store, fetchImpl: rawFetch, askOwner, now =
   const gate = new Gate({ mode: s.mode, allow: s.allow, askOwner, rules, countToday, now, analyse });
   const savedLock = await store.get('safety:locked');
   if (savedLock) gate.locked = savedLock;
+  const facts = new Facts(store, now), entities = new Entities(store), coremem = new CoreMemory(store), lessons = new Lessons(store, now);
   const toolbox = buildTools({
     memory, notes, tasks, fetchImpl, now, store,
-    extra: handsTools({ store, fetchImpl, searchConfig: () => engine.settings.search }),
+    extra: [
+      ...handsTools({ store, fetchImpl, searchConfig: () => engine.settings.search }),
+      ...memoryV2Tools({ facts, entities, coremem, memory, notes, tasks, store, journal, now }),
+      ...lessonTools(lessons),
+    ],
   });
-  const agent = new Agent({ model: new OfflineModel(), toolbox, gate, journal, memory, now, onEvent, redact, observe: (name, outcome) => outcome === 'blocked' ? null : trust.record(name, outcome) });
+  toolbox.undoHandlers.push((u) => applyMemoryUndo(u, { facts, entities, memory, coremem }));
+  const agent = new Agent({ model: new OfflineModel(), toolbox, gate, journal, memory, now, onEvent, redact, observe: (name, outcome) => outcome === 'blocked' ? null : trust.record(name, outcome),
+    context: (text) => buildContext({ query: text, coremem, facts, entities, memory, notes, tasks, lessons, now }), correcting: detectCorrection });
   const skills = new Skills(store);
   const scheduler = new Scheduler(store);
   const missions = new Missions({ store, agent, now, onEvent });
 
   const engine = {
-    settings: s, ledger, trust, quarantine, store, memory, notes, tasks, journal, meter, gate, rules, toolbox, agent, skills, scheduler, missions, redact, mcpErrors: {},
+    settings: s, facts, entities, coremem, lessons, ledger, trust, quarantine, store, memory, notes, tasks, journal, meter, gate, rules, toolbox, agent, skills, scheduler, missions, redact, mcpErrors: {},
 
     async setModel() {
       const apiKey = (await store.get('secret:apikey')) || '';
@@ -98,6 +115,16 @@ export async function createEngine({ store, fetchImpl: rawFetch, askOwner, now =
     },
 
     get locked() { return gate.locked; },
+
+    // Self-care. Every one of these is safe: checks are read-only, heals are small and undoable, suggestions are only proposals.
+    care: {
+      health: () => checkHealth(engine, { now }),
+      heal: (opts = {}) => heal(engine, { ...opts, now }),
+      undoHeal: (id) => undoHeal(engine, id),
+      selfTest: () => selfTest(),
+      suggestions: () => analyseLog(engine),
+    },
+    search: (q) => universalSearch({ store, memory, notes, tasks, facts, entities, journal }, q),
 
     // Kill switch. One call: strict mode, forget all "always allow", stop missions, lock every tool until the owner unlocks.
     async panic(reason = 'Owner pressed the kill switch') {

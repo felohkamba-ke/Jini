@@ -21,7 +21,7 @@ const host = process.env.JINI_HOST || '127.0.0.1';
 const core = await createCore({
   store: new FileStore(join(home, 'data.json')), token,
   appDir: join(dirname(fileURLToPath(import.meta.url)), '..'),
-  origin: process.env.JINI_ORIGIN || '',
+  origin: process.env.JINI_ORIGIN || '', home, fetchImpl: globalThis.fetch,
 });
 const addr = await core.listen(port, host);
 console.log(`Jini Core is running at http://${host}:${addr.port}`);

@@ -11,29 +11,94 @@ import { dueRoutines } from '../src/scheduler.js';
 import { runSkill } from '../src/skills.js';
 import { Notifier } from './notifier.js';
 import { suggestSkills } from '../src/learn.js';
+import { ApprovalHub } from './approvals.js';
+import { Webhooks } from './webhooks.js';
+import { Triggers } from './triggers.js';
+import { Telegram } from './telegram.js';
+import { Router } from './router.js';
+import { DiskCache } from './updater.js';
+import { Updater, MemoryCache } from '../src/care/update.js';
+import { createDeviceServer } from './device-server.js';
+import { applyExtras, DEFAULT_CONFIG } from './extras.js';
+import { extraApi } from './api-extra.js';
+import { randomBytes as rb } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { readdir, stat, mkdtemp } from 'node:fs/promises';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml' };
 const APP_FILES = new Set(['index.html', 'app.js', 'style.css', 'sw.js', 'manifest.webmanifest']);
 const APPROVAL_TIMEOUT_MS = 10 * 60_000;
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
-export async function createCore({ store, token, appDir = null, origin = '', fetchImpl, now = () => new Date(), routineEveryMs = 30_000, notifier = null }) {
+export async function createCore({ store, token, appDir = null, origin = '', fetchImpl, now = () => new Date(), routineEveryMs = 30_000, notifier = null, home = null, deps = {}, startTelegram = true }) {
   if (!token || token.length < 24) throw new Error('The access token must be at least 24 characters.');
-  const approvals = new Map(); // id -> { tool, args, reason, resolve, timer, created }
-  const runs = new Map();      // id -> { status, text, events, error }
-  const fails = new Map();     // ip -> [timestamps]
+  const hub = new ApprovalHub({ now });
+  const approvals = hub;     // kept under the old name for callers that used it
+  const runs = new Map();    // id -> { status, text, events, error }
+  const fails = new Map();   // ip -> [timestamps]
   let note = notifier;
+  let router = null;
 
-  const askOwner = ({ tool, args, reason }) => new Promise((resolve) => {
-    const id = randomBytes(6).toString('hex');
-    const timer = setTimeout(() => { approvals.delete(id); resolve('deny'); }, APPROVAL_TIMEOUT_MS);
-    approvals.set(id, { id, tool: { name: tool.name, risk: tool.risk, description: tool.description }, args, reason, resolve, timer, created: now().toISOString() });
-    note?.send('Jini needs approval', `${tool.name} (${tool.risk}). Open Jini to allow or deny.`, { priority: tool.risk === 'external' ? 4 : 3 });
+  const askOwner = ({ tool, args, reason, risk }) => hub.request({ tool, args, reason, risk });
+  hub.on((type, a) => {
+    if (type !== 'request') return;
+    if (router && !router.shouldNotify({ essential: a.tool.risk === 'external' })) return;
+    note?.send('Jini needs approval', `${a.tool.name} (${a.tool.risk}). Open Jini to allow or deny.`, { priority: a.tool.risk === 'external' ? 4 : 3 });
   });
 
   const engine = await createEngine({ store, fetchImpl, askOwner, now, settings: (await store.get('settings')) || {} });
   await engine.connectMcp();
   if (!note) note = new Notifier({ url: engine.settings.notifyUrl || '', fetchImpl });
+
+  // ----- Power tools, settings and helpers -----
+  const pkgVersion = JSON.parse(await readFile(join(new URL('..', import.meta.url).pathname, 'package.json'), 'utf8')).version;
+  const getConfig = async () => ({ ...DEFAULT_CONFIG, ...((await store.get('core-config')) || {}) });
+  let deviceToken = await store.get('secret:device-token');
+  if (!deviceToken) { deviceToken = rb(24).toString('base64url'); await store.set('secret:device-token', deviceToken); }
+  const deviceServer = createDeviceServer({ token: deviceToken });
+  const trashDir = home ? join(home, 'trash') : join(await mkdtemp(join(tmpdir(), 'jini-core-')), 'trash');
+  let extras = null;
+  let config = await getConfig();
+  const setConfig = async (next) => { await store.set('core-config', next); config = next; await rewire(); };
+  async function rewire() {
+    if (extras) await extras.closeBrowser();
+    extras = await applyExtras({ engine, store, fetchImpl, config, deviceTransport: deviceServer.transport, trashDir, deps });
+    extras.deviceConnected = () => deviceServer.connected();
+    router = new Router({ engine, hub, allow: { telegram: (config.telegram?.ownerIds || []).map(String) }, quiet: config.quiet, now });
+    webhooks.hooks = config.hooks || {};
+  }
+  const hookAction = async (ev) => {
+    const a = ev.action || { type: 'notify' };
+    if (engine.locked) return;
+    if (a.type === 'routine' && a.skill) { const sk = await engine.skills.find(a.skill); if (sk) await runSkill(sk, engine.agent); }
+    else { const r = await engine.quarantine.read(ev.raw, { source: `webhook:${ev.hook}`, question: 'What happened, in one or two plain sentences?' }); note?.send(`Jini hook: ${ev.hook}`, r.summary.slice(0, 200)); }
+    await triggers.onWebhook(ev.hook, ev.payload);
+  };
+  const webhooks = new Webhooks({ hooks: config.hooks || {}, now, onEvent: hookAction });
+  const triggers = new Triggers({
+    store, engine, now,
+    readDir: async (dir) => { const out = []; for (const n of await readdir(dir)) { try { const st = await stat(join(dir, n)); if (st.isFile()) out.push({ name: n, mtime: st.mtimeMs, size: st.size }); } catch { /* vanished */ } } return out; },
+    fire: async (t, payload) => {
+      if (t.skill) { const sk = await engine.skills.find(t.skill); if (sk) return void (await runSkill(sk, engine.agent)); }
+      if (t.mission) { const m = await engine.missions.create(String(t.mission), {}); note?.send('Jini drafted a mission', `${m.goal.slice(0, 100)} - waiting for your approval.`); return; }
+      note?.send('Jini trigger', `${t.type} trigger fired${payload?.changed ? ': ' + payload.changed.slice(0, 3).join(', ') : ''}.`);
+    },
+  });
+  const updaterHome = home ? new DiskCache(home) : new MemoryCache();
+  const updater = new Updater({ store, cache: updaterHome, currentVersion: pkgVersion, now, journal: engine.journal });
+  async function lockAll(reason) { hub.denyAll('lock'); await engine.panic(reason); note?.send('Jini is locked', reason.slice(0, 150), { priority: 5 }); }
+  await rewire();
+  try { await updater.bootCheck({ selfTest: () => engine.care.selfTest(), health: () => engine.care.health() }); } catch { /* an update check must never stop Core from starting */ }
+  const extraHandler = extraApi({ engine, hub, store, getConfig: async () => config, setConfig, getExtras: () => extras, updater, triggers, fetchImpl, pkgVersion, lockAll, deviceToken: () => deviceToken });
+
+  let telegram = null;
+  async function startChannels() {
+    const tgToken = await store.get('secret:telegram');
+    if (startTelegram && tgToken && (config.telegram?.ownerIds || []).length && fetchImpl) {
+      telegram = new Telegram({ fetchImpl, getToken: async () => store.get('secret:telegram'), ownerIds: config.telegram.ownerIds, hub, now, onText: async (m) => (await router.handle(m)).reply });
+      telegram.start();
+    }
+  }
 
   const persist = () => store.set('settings', engine.exportSettings());
   const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
@@ -70,7 +135,7 @@ export async function createCore({ store, token, appDir = null, origin = '', fet
       const missions = await engine.missions.list();
       return json(res, 200, {
         mode: engine.gate.mode, provider: engine.settings.provider, model: engine.settings.model,
-        pending: approvals.size, usage: await engine.meter.today(), notify: note.enabled,
+        pending: hub.size, locked: engine.locked, usage: await engine.meter.today(), notify: note.enabled,
         missions: missions.map((q) => ({ id: q.id, goal: q.goal, status: q.status, pauseReason: q.pauseReason })),
         mcp: engine.settings.mcp.map((s) => ({ id: s.id, name: s.name, ok: !engine.mcpErrors[s.id], error: engine.mcpErrors[s.id] })),
       });
@@ -85,16 +150,15 @@ export async function createCore({ store, token, appDir = null, origin = '', fet
       return run ? json(res, 200, { status: run.status, text: run.result?.text ?? run.text, error: run.error }) : json(res, 404, { error: 'No such run.' });
     }
     if (method === 'GET' && url.pathname === '/api/approvals') {
-      return json(res, 200, [...approvals.values()].map(({ id, tool, args, reason, created }) => ({ id, tool, args, reason, created })));
+      return json(res, 200, hub.pending().map(({ id, tool, args, reason, summary, created, expiresAt }) => ({ id, tool, args, reason, summary, created, expiresAt })));
     }
     if ((x = m(/^\/api\/approvals\/([a-f0-9]+)$/)) && method === 'POST') {
-      const a = approvals.get(x[1]);
-      if (!a) return json(res, 404, { error: 'That request is no longer waiting.' });
       const { decision } = await readBody(req);
       if (!['once', 'always', 'deny'].includes(decision)) return json(res, 400, { error: 'Decision must be once, always or deny.' });
-      clearTimeout(a.timer); approvals.delete(a.id); a.resolve(decision);
-      if (decision === 'always') await persist();
-      return json(res, 200, { ok: true });
+      const r = hub.answer(x[1], decision, { channel: 'app', authenticated: true });
+      if (!r.ok) return json(res, 404, { error: 'That request is no longer waiting.' });
+      if (r.decision === 'always') await persist();
+      return json(res, 200, { ok: true, decision: r.decision });
     }
     if (method === 'GET' && url.pathname === '/api/log') {
       const n = Math.min(Number(url.searchParams.get('limit')) || 50, 500);
@@ -156,6 +220,8 @@ export async function createCore({ store, token, appDir = null, origin = '', fet
         return json(res, 200, { rev: next.rev });
       }
     }
+    const handled = await extraHandler(req, res, url, { json, readBody });
+    if (handled !== false) return;
     return json(res, 404, { error: 'Not found.' });
   }
 
@@ -167,6 +233,12 @@ export async function createCore({ store, token, appDir = null, origin = '', fet
     if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
     try {
       if (url.pathname === '/health') return json(res, 200, { ok: true });
+      if (req.method === 'POST' && url.pathname.startsWith('/hook/')) {
+        const chunks = []; let n = 0;
+        for await (const c of req) { n += c.length; if (n > 70_000) return json(res, 413, { error: 'Too large.' }); chunks.push(c); }
+        const r = await webhooks.handle(url.pathname.slice(6), Object.fromEntries(Object.entries(req.headers)), Buffer.concat(chunks).toString('utf8'));
+        return json(res, r.status, r.ok ? { ok: true } : { error: r.error });
+      }
       if (url.pathname.startsWith('/api/')) {
         const ip = req.socket.remoteAddress || '?';
         const recent = (fails.get(ip) || []).filter((t) => Date.now() - t < 60_000);
@@ -190,12 +262,20 @@ export async function createCore({ store, token, appDir = null, origin = '', fet
     }
   });
 
+  deviceServer.attach(server);
+
   // Routines: run due skills in the background. A denied or failed step is recorded and sent to your phone.
-  let busy = false;
+  let busy = false, lastGuard = 0;
   const timer = setInterval(async () => {
     if (busy) return;
     busy = true;
     try {
+      await triggers.tick().catch(() => {});
+      if (now().getTime() - lastGuard > 60_000) {
+        lastGuard = now().getTime();
+        const g = await engine.guard({ autoLock: true }).catch(() => null);
+        if (engine.locked) { hub.denyAll('lock'); if (g?.level === 'alert') note?.send('Jini locked itself', g.findings.map((f) => f.text).join(' ').slice(0, 180), { priority: 5 }); }
+      }
       for (const r of dueRoutines(await engine.scheduler.all(), now())) {
         const skill = await engine.skills.find(r.skill);
         await engine.scheduler.markRun(r.id, now());
@@ -209,8 +289,8 @@ export async function createCore({ store, token, appDir = null, origin = '', fet
   timer.unref?.();
 
   return {
-    engine, server, approvals, runs,
-    listen: (port, host = '127.0.0.1') => new Promise((r) => server.listen(port, host, () => r(server.address()))),
-    async close() { clearInterval(timer); for (const a of approvals.values()) { clearTimeout(a.timer); a.resolve('deny'); } approvals.clear(); server.closeAllConnections?.(); await new Promise((r) => server.close(r)); store.flush?.(); },
+    engine, server, approvals, hub, runs, triggers, updater, deviceServer, router: () => router,
+    listen: (port, host = '127.0.0.1') => new Promise((r) => server.listen(port, host, () => { startChannels().catch(() => {}); r(server.address()); })),
+    async close() { clearInterval(timer); telegram?.stop(); hub.denyAll('close'); deviceServer.close(); await extras?.closeBrowser();  server.closeAllConnections?.(); await new Promise((r) => server.close(r)); store.flush?.(); },
   };
 }
