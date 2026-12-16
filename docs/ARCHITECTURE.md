@@ -47,3 +47,18 @@ All adapters take internal messages and return `{content, toolCalls}`. Add a pro
 - Embedding-based search (today: TF-IDF with typo tolerance).
 - Voice.
 - Sandboxed code running.
+
+## v0.3 additions
+
+```
+src/risk.js trust.js ledger.js guardian.js quarantine.js     safety engine (browser-safe)
+src/care/   health heal selftest update lessons improve      Jini looks after itself
+src/facts entities coremem consolidate context memory-tools  memory v2
+src/docs-read.js voice-client.js device.js                   documents, voice, phone control (browser-safe)
+core/approvals telegram webhooks cron triggers router        reach: every channel answers the same approval
+core/fs-tools doc-tools browser                              real folders, documents, web (all confined)
+core/voice telephony device-server updater                   local voice, calls, phone socket, disk updates
+core/extras.js api-extra.js                                  wire optional power tools from saved settings
+```
+
+One door still rules: `Agent.callTool` -> kill-switch lock -> rules -> risk analyser -> gate -> run -> Log -> trust record -> undo.

@@ -13,6 +13,7 @@ jobs:
       - uses: actions/configure-pages@v5
       - run: |
           mkdir _site && cp -r index.html app.js style.css sw.js manifest.webmanifest assets src _site/
+          node scripts/make-release.mjs --root _site --out _site/release.json --notes "Automatic build of ${GITHUB_SHA::7}"
       - uses: actions/upload-pages-artifact@v3
         with: { path: _site }
       - id: d

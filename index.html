@@ -12,6 +12,7 @@
 <body>
 <header class="top">
   <h1>Jini</h1>
+  <button id="lock" class="seal" type="button" title="Stop everything now">Lock all</button>
   <button id="seal" class="seal" type="button" title="Check that the Log has not been changed">Log not checked</button>
 </header>
 <main id="main"></main>
@@ -20,6 +21,7 @@
   <button data-tab="log">Log</button>
   <button data-tab="things">Things</button>
   <button data-tab="missions">Missions</button>
+  <button data-tab="care">Care</button>
   <button data-tab="settings">Settings</button>
 </nav>
 <dialog id="approve" aria-labelledby="ap-title">
@@ -35,6 +37,15 @@
     </div>
   </form>
 </dialog>
+<script>
+// Safety net for updates: if the app code does not start within 12 seconds, reload (at most 3 times).
+// A freshly switched version that never starts is then replaced by the previous one by the service worker.
+setTimeout(function () {
+  if (window.__jiniBooted) return;
+  try { var n = +(sessionStorage.getItem('jini-retry') || 0); if (n >= 3) return; sessionStorage.setItem('jini-retry', n + 1); } catch (e) { return; }
+  location.reload();
+}, 12000);
+</script>
 <script type="module" src="app.js"></script>
 </body>
 </html>

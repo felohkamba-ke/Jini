@@ -13,6 +13,10 @@ import { PROFILES } from './src/profiles.js';
 import { validateRule } from './src/rules.js';
 import { CoreClient } from './src/core-client.js';
 import { uid } from './src/util.js';
+import { VERSION } from './src/version.js';
+import { Updater } from './src/care/update.js';
+import { checkForUpdate, downloadAndVerify } from './src/care/update.js';
+import { CacheStorageCache, confirmHealthy } from './src/care/cache-store.js';
 
 // ---------- small helpers ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -48,6 +52,20 @@ const engine = await createEngine({ store, fetchImpl: (...a) => fetch(...a), ask
 const { journal, skills, scheduler, missions, memory, notes, tasks, gate, agent } = engine;
 await engine.connectMcp();
 const saveSettings = () => store.set('settings', engine.exportSettings());
+// Safe self-update: a new version is only ever switched on by the owner, and rolled back if it fails its own checks.
+const updater = new Updater({ store, cache: new CacheStorageCache(), currentVersion: VERSION, journal });
+let bootNote = '';
+if (typeof caches !== 'undefined') {
+  try {
+    // If the service worker already took us back, make the saved state say so (we are not running the version that was switched on).
+    const st0 = await updater.state();
+    if (st0.phase === 'pending-boot' && st0.current !== VERSION) await updater.rollback('The new version could not start.');
+    const b = await updater.bootCheck({ selfTest: () => engine.care.selfTest(), health: () => engine.care.health() });
+    if (b.phase === 'rolled-back') bootNote = 'The new version did not pass its own checks, so Jini went back to the one before. Nothing was lost.';
+    else if (b.phase === 'healthy') bootNote = `Jini updated and passed its checks (version ${VERSION}).`;
+    if (b.phase !== 'pending-boot' && b.phase !== 'rolled-back') confirmHealthy();
+  } catch { /* an update check must never stop the app from starting */ }
+}
 const bell = () => { if ('vibrate' in navigator) navigator.vibrate?.(60); };
 
 // ---------- approval work order ----------
@@ -75,7 +93,8 @@ let tab = 'talk';
 const thread = [];
 const history = [];
 let busy = false;
-const views = () => ({ talk: viewTalk, log: viewLog, things: viewThings, missions: viewMissions, settings: viewSettings });
+window.__jiniBooted = false;
+const views = () => ({ talk: viewTalk, log: viewLog, things: viewThings, missions: viewMissions, care: viewCare, settings: viewSettings });
 
 function show(next) {
   tab = next;
@@ -401,6 +420,118 @@ setInterval(async () => {
 }, 30_000);
 
 // ---------- Settings ----------
+// ---------- Care: Jini looking after itself ----------
+function refreshLock() {
+  const b = $('#lock');
+  b.textContent = engine.locked ? 'Locked. Unlock' : 'Lock all';
+  b.className = 'seal' + (engine.locked ? ' on' : '');
+}
+$('#lock').addEventListener('click', async () => {
+  if (engine.locked) {
+    if (!confirm('Unlock Jini? It stays in "ask before every action" mode until you change that in Settings.')) return;
+    await engine.unlock();
+    if (core) core.call('POST', '/api/safety/unlock', {}).catch(() => {});
+  } else {
+    await engine.panic('Owner pressed the lock button');
+    await saveSettings();
+    if (core) core.call('POST', '/api/safety/lock', { reason: 'Owner pressed the lock button on the phone' }).catch(() => {});
+  }
+  refreshLock();
+  if (tab === 'care' || tab === 'settings') views()[tab]();
+});
+refreshLock();
+
+const STATUS_WORD = { ok: 'Good', warn: 'Could be better', fail: 'Needs you' };
+async function viewCare() {
+  const out = [h('h2', {}, 'Care'), h('p', { class: 'muted' }, 'Jini checks itself, fixes small safe things, and tells you what it cannot fix. It never changes its own rules or code without you.')];
+  if (bootNote) out.push(h('div', { class: 'banner', role: 'status' }, bootNote));
+  if (engine.locked) out.push(h('div', { class: 'banner', role: 'alert' }, `Jini is locked: ${engine.locked.reason}. Every action is stopped. Use the button at the top to unlock.`));
+  const msg = h('p', { class: 'muted', role: 'status' });
+  const say = (t) => { msg.textContent = t; };
+
+  // health
+  const health = await engine.care.health();
+  out.push(h('div', { class: 'card' },
+    h('div', { class: 'head' }, h('div', {}, h('div', { class: 'score' }, `${health.score}`), h('div', { class: 'muted' }, health.summary)),
+      h('button', { class: 'btn small', type: 'button', onclick: async () => { const r = await engine.care.heal(); await saveSettings(); say(r.healed.length ? `Fixed: ${r.healed.map((x) => x.result || x.error).join(' ')}` : 'Nothing needed fixing.'); await viewCare(); if (r.snapshotId) { const undo = h('button', { class: 'btn small quiet', type: 'button', onclick: async () => { await engine.care.undoHeal(r.snapshotId); await saveSettings(); viewCare(); } }, 'Undo the repair'); main.prepend(undo); } } }, 'Fix safe problems')),
+    ...health.checks.map((c) => h('div', { class: 'row' }, h('span', { class: `status ${c.status}` }, STATUS_WORD[c.status]), h('span', {}, ` ${c.label}. `, h('span', { class: 'muted' }, c.detail)), c.fix ? h('span', { class: 'muted' }, ' (can be fixed)') : null))));
+
+  // self-test and guardian
+  const testOut = h('div', {});
+  out.push(h('div', { class: 'card' }, h('h3', {}, 'Test myself'),
+    h('p', { class: 'muted' }, 'Runs 18 safety checks and 12 attack tricks on a throwaway copy, never on your data.'),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn small', type: 'button', onclick: async (e) => { e.target.disabled = true; say('Testing...'); const r = await engine.care.selfTest(); say(`${r.passed} of ${r.total} checks passed.`); testOut.replaceChildren(...r.results.map((x) => h('div', { class: 'row' }, h('span', { class: `status ${x.ok ? 'ok' : 'fail'}` }, x.ok ? 'Pass' : 'Fail'), ` ${x.label}`))); e.target.disabled = false; } }, 'Run self-test'),
+      h('button', { class: 'btn small quiet', type: 'button', onclick: async () => { const g = await engine.guard({ autoLock: false }); say(g.findings.length ? g.findings.map((f) => f.text).join(' ') : 'The watcher sees nothing unusual in the last hour.'); } }, 'Ask the watcher')),
+    testOut));
+
+  // suggestions
+  const sug = await engine.care.suggestions();
+  out.push(h('h3', {}, 'Ways I could work better'));
+  if (!sug.length) out.push(h('p', { class: 'muted' }, 'Nothing yet. As you use Jini, it learns from the Log and offers ideas here. It never applies them on its own.'));
+  for (const s of sug) out.push(h('div', { class: 'card' }, h('strong', {}, s.title), h('p', { class: 'muted' }, s.why), h('p', {}, s.action)));
+
+  // trust
+  const trust = await engine.trust.suggestions(engine.toolbox, gate.allowedTools());
+  out.push(h('h3', {}, 'Earned trust'), h('p', { class: 'muted' }, 'After 10 clean approvals in a row, Jini may suggest "always allow". Anything that leaves your device never qualifies. One error or undo starts the count again.'));
+  if (!trust.length) out.push(h('p', { class: 'muted' }, 'No suggestions right now.'));
+  for (const t of trust) out.push(h('div', { class: 'row' }, h('span', {}, `${t.tool.replace(/_/g, ' ')}: ${t.why}`), h('button', { class: 'btn small', type: 'button', onclick: async () => { gate.allow.add(t.tool); await saveSettings(); viewCare(); } }, 'Always allow')));
+
+  // data ledger
+  const hosts = await engine.ledger.summary();
+  out.push(h('h3', {}, 'Who Jini talked to this month'), h('p', { class: 'muted' }, 'Only the site, how much, and why. Never what was said.'));
+  if (!hosts.length) out.push(h('p', { class: 'muted' }, 'Nothing has left this device.'));
+  for (const x of hosts) out.push(h('div', { class: 'row' }, h('span', {}, `${x.host}: ${x.calls} calls, ${x.bytesOut} bytes sent, ${x.bytesIn} received`)));
+
+  // lessons
+  const lessons = await engine.lessons.all();
+  out.push(h('h3', {}, 'What you have taught me'));
+  if (!lessons.length) out.push(h('p', { class: 'muted' }, 'When you correct Jini, it can save the lesson here. Lessons only add hints. They never change what Jini is allowed to do.'));
+  for (const l of lessons) out.push(h('div', { class: 'row' }, h('span', {}, l.text), h('button', { class: 'btn small quiet', type: 'button', onclick: async () => { await engine.lessons.remove(l.id); viewCare(); } }, 'Forget')));
+
+  // updates
+  const st = await updater.state();
+  const upMsg = h('p', { class: 'muted', role: 'status' });
+  const upBox = h('div', { class: 'card' }, h('h3', {}, `Updates (you have ${VERSION})`),
+    h('p', { class: 'muted' }, 'Jini can look for a new version, download it, and check its fingerprints. It only switches when you say so, and goes back by itself if the new version fails its own checks.'));
+  const urlIn = h('input', { type: 'text', id: 'update-url', value: engine.settings.updateUrl || '', placeholder: 'release.json (this site) or a full address', autocapitalize: 'off' });
+  const keyIn = h('input', { type: 'text', id: 'update-key', value: engine.settings.updateKey || '', placeholder: 'Signing key (optional, 64 letters and numbers)', autocapitalize: 'off' });
+  upBox.append(field('Where new versions are announced', urlIn), field('Trusted signing key', keyIn, 'If you set one, unsigned or wrongly signed updates are refused.'),
+    h('div', { class: 'row' }, h('button', { class: 'btn small quiet', id: 'update-save', type: 'button', onclick: async () => { await engine.applySettings({ updateUrl: urlIn.value.trim(), updateKey: keyIn.value.trim() }); await saveSettings(); upMsg.textContent = 'Saved.'; } }, 'Save')));
+  const releaseUrlNow = () => new URL(engine.settings.updateUrl || 'release.json', location.href).href;
+  upBox.append(h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'button', onclick: async () => {
+    try {
+      upMsg.textContent = 'Checking...';
+      const releaseUrl = releaseUrlNow(); const keyHex = engine.settings.updateKey || null;
+      const f = (u, o) => fetch(u, { ...o, cache: 'no-store' });
+      const r = await checkForUpdate({ fetchImpl: f, currentVersion: VERSION, releaseUrl });
+      if (r.error) { upMsg.textContent = r.error; return; }
+      if (!r.available) { upMsg.textContent = 'You have the newest version.'; return; }
+      upMsg.textContent = `Version ${r.manifest.version} found. Downloading and checking it...`;
+      const files = await downloadAndVerify({ fetchImpl: f, baseUrl: releaseUrl.replace(/release\.json.*$/, ''), manifest: r.manifest });
+      await updater.stage(r.manifest, files, { publicKeyHex: keyHex });
+      viewCare();
+    } catch (e) { upMsg.textContent = e.message; }
+  } }, 'Check for updates')));
+  if (st.phase === 'staged') upBox.append(h('p', {}, `Version ${st.staged.version} is downloaded and checked${st.staged.signed ? ' and its signature is valid' : ' (not signed)'}. ${st.staged.notes}`),
+    h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'button', onclick: async () => { await updater.activate({ confirmedByOwner: true }); location.reload(); } }, 'Switch to it now')));
+  if (st.phase === 'rolled-back') upBox.append(h('p', {}, `The last update was rolled back: ${st.reason || ''}`));
+  if (st.previous && st.phase !== 'idle') upBox.append(h('div', { class: 'row' }, h('button', { class: 'btn small quiet', type: 'button', onclick: async () => { await updater.rollback('Owner asked'); location.reload(); } }, 'Go back to the previous version')));
+  upBox.append(upMsg);
+  out.push(upBox);
+
+  // Core
+  if (core) {
+    out.push(h('h3', {}, 'Jini Core'));
+    const coreOut = h('div', { class: 'muted' });
+    out.push(h('div', { class: 'row' },
+      h('button', { class: 'btn small quiet', type: 'button', onclick: async () => { try { const r = await core.call('GET', '/api/care/health'); coreOut.textContent = `Core health ${r.score}: ${r.summary}`; } catch (e) { coreOut.textContent = e.message; } } }, 'Check Core health'),
+      h('button', { class: 'btn small quiet', type: 'button', onclick: async () => { try { const r = await core.call('POST', '/api/care/selftest', {}); coreOut.textContent = `Core self-test: ${r.passed} of ${r.total} passed.`; } catch (e) { coreOut.textContent = e.message; } } }, 'Run Core self-test')), coreOut);
+  }
+  out.push(msg);
+  main.replaceChildren(...out);
+}
+
 async function viewSettings() {
   const S = engine.settings;
   const hasKey = !!(await store.get('secret:apikey'));
@@ -549,3 +680,4 @@ async function viewSettings() {
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 show('talk');
+window.__jiniBooted = true;

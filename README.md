@@ -11,13 +11,20 @@ Most assistants are a black box: you ask, things happen, you hope. Jini works li
 - **The AI is replaceable.** Offline built-in commands, Ollama, LM Studio, OpenRouter, Groq, OpenAI, Anthropic, or any OpenAI-compatible address. Switch any time. Your data and Log stay.
 - **No build step, no dependencies.** Plain JavaScript modules. Installable as an app from the browser menu.
 
-## What is in it (v0.2)
+## What is in it (v0.3)
 
-- **Brain:** live typing of replies, a daily spending limit, rules you write yourself ("never allow web_search", "no outside actions 22:00 to 06:00", "block this website"), and automatic hiding of secrets in the Log.
-- **Hands:** a private file workspace, a sandboxed code runner (asks first, shows the code), web search, and connected apps through MCP.
-- **Missions:** give a goal and a budget. Jini drafts a plan, you approve it, it works step by step and pauses at checkpoints. Specialists (researcher, builder, planner, checker) can only use tools that suit their job, and a checker reviews the result.
-- **Memory:** facts can expire, be corrected (with history and undo), and are found even with typos. Jini suggests saving repeated actions as skills.
-- **Jini Core:** the same engine as a small server on a computer you own (`node core/main.js`). It keeps missions and routines running while your phone sleeps, sends a push message through ntfy when it needs you, and waits for your approval in the app.
+Jini stands on its own. It depends on no other private project and works with no outside company.
+
+- **Safety engine:** a risk checker that can only add questions, earned trust (Jini may *suggest* "always allow" after 10 clean approvals, never for anything that leaves your device), a data ledger (who Jini talked to, how much, why, never what), a Guardian that watches the Log, a tool-less reader for untrusted text, and a **kill switch** that locks everything until you unlock it. See `JINI-CONSTITUTION.md`.
+- **Care (Jini looks after itself):** health checks, small safe self-repairs with undo, a self-test with 12 prompt-injection attacks (English and Swahili), a log-based "ways I could work better" list, lessons from your corrections, and **safe self-update**: new versions are downloaded and fingerprint-checked, switched on only by you, tested by Jini on first start, and rolled back automatically if they fail or cannot even start.
+- **Memory v2:** facts with history ("what was true in March?"), people with all their names, a small always-on core memory, a daily tidy-up that only proposes, one search box over everything.
+- **Reach:** Telegram (approve from chat, never unlock from chat), signed webhooks, cron and folder triggers, quiet hours.
+- **Hands on real things:** real folders you choose (confined, deletes go to a trash you can undo), Word/Excel/CSV read and write, a browser with a mandatory site allow-list.
+- **Voice and calls:** local speech-to-text and text-to-speech (nothing goes to Google), calls and texts through Twilio with an "essential contacts always get through" rule, and spoken approval where anything unclear means no.
+- **Phone control (optional, off by default):** a bridge to a companion app, with a deny-list for banking, money, password and authenticator apps. See `docs/DEVICE-BRIDGE.md`.
+- **Brain, hands, missions, Core:** as in v0.2 (streaming, spending limits, rules, sandboxed code, web search, MCP, missions with specialists, and a server for always-on work).
+
+**What is proven and what is not:** see `docs/REQUIREMENTS.md`. In short: everything above is covered by automated tests (169) and a real-browser check, except the pieces that need real hardware or accounts (a real Android phone, live Twilio, a real microphone, live Telegram), which are built to their protocols and tested against simulations only.
 
 ## Try it
 
@@ -45,8 +52,11 @@ Out of the box Jini runs in **offline mode** with no AI: `remember ...`, `task: 
 
 ## Run Jini Core (optional)
 
+Core also unlocks the power features: Telegram, webhooks, triggers, real folders, the browser, voice, calls, phone control and updates. Set them up from the app or `PUT /api/config`; none is on until you configure it.
+
+
 ```sh
-node core/main.js          # needs Node 20+, nothing to install
+node core/main.js          # needs Node 22+, nothing to install
 ```
 
 It creates an access token in `~/.jini/token` (never printed again, never in the repo), listens on `127.0.0.1:8787` only, and also serves the app. Open it from the same computer, or put it behind HTTPS or a private network such as Tailscale before reaching it from your phone. Settings: `JINI_HOME`, `JINI_PORT`, `JINI_HOST`, `JINI_ORIGIN`. In the app: Settings, Jini Core, paste the address and token.

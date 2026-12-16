@@ -30,7 +30,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:3px solid var(--ask);outline-offset:2px}
 
-.tabs{position:fixed;inset:auto 0 0 0;display:grid;grid-template-columns:repeat(5,1fr);background:var(--sheet);border-top:2px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+.tabs{position:fixed;inset:auto 0 0 0;display:grid;grid-template-columns:repeat(6,1fr);background:var(--sheet);border-top:2px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
 .tabs button{min-height:var(--bar);border:0;background:none;font-size:.9rem;position:relative}
 .tabs button[aria-current=page]{font-weight:700}
 .tabs button[aria-current=page]::before{content:"";position:absolute;top:-2px;left:20%;right:20%;height:4px;background:var(--ink)}
@@ -106,3 +106,10 @@ textarea{resize:vertical;min-height:4rem}
 .card details{margin:.4rem 0}
 .inline input[type=checkbox]{width:auto}
 label.inline{display:flex;align-items:center;gap:.5rem}
+
+.top{gap:.4rem;flex-wrap:wrap}
+#lock{margin-left:auto}
+#lock.on{background:#ff8a80;color:#14304a;border-color:#ff8a80;font-weight:700}
+.status{font-weight:700}.status.ok{color:#7ff0dc}.status.warn{color:#ffd27f}.status.fail{color:#ffb4ab}
+.score{font-size:2rem;font-weight:700;line-height:1}
+.banner{border:1.5px dashed #ffb4ab;padding:.6rem .8rem;margin:.6rem 0;border-radius:2px}

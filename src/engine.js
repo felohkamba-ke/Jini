@@ -37,6 +37,7 @@ export const DEFAULT_SETTINGS = {
   priceIn: 0, priceOut: 0, dailyCost: 0, dailyTokens: 0,
   search: { provider: 'wikipedia', url: '' },
   mcp: [], // [{ id, name, url, risk }]  (tokens live in secret:mcp:<id>)
+  updateUrl: '', updateKey: '', // where new versions are announced, and the signing key to trust (optional)
 };
 
 export async function createEngine({ store, fetchImpl: rawFetch, askOwner, now = () => new Date(), settings = {}, onEvent = () => {} }) {

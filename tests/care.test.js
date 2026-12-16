@@ -177,16 +177,12 @@ test('make-keys and make-release scripts produce a release that verifies', async
   const pub = out.trim().split(' ').pop();
   assert.match(pub, /^[0-9a-f]{64}$/);
   assert.ok(!out.includes((await readFile(join(dir, 'k'), 'utf8')).slice(0, 20)));
-  const orig = await readFile('release.json', 'utf8').catch(() => null);
-  try {
-    execFileSync('node', ['scripts/make-release.mjs', '--sign', join(dir, 'k'), '--notes', 'test'], { encoding: 'utf8' });
-    const m = JSON.parse(await readFile('release.json', 'utf8'));
-    assert.deepEqual(await verifyManifest(m, { publicKeyHex: pub }), { ok: true, signed: true });
-    assert.ok(m.files['src/care/update.js']);
-  } finally {
-    const fs = await import('node:fs/promises');
-    if (orig === null) await fs.rm('release.json', { force: true }); else await fs.writeFile('release.json', orig);
-  }
+  const out2 = join(dir, 'release.json');
+  execFileSync('node', ['scripts/make-release.mjs', '--sign', join(dir, 'k'), '--notes', 'test', '--out', out2], { encoding: 'utf8' });
+  const m = JSON.parse(await readFile(out2, 'utf8'));
+  assert.deepEqual(await verifyManifest(m, { publicKeyHex: pub }), { ok: true, signed: true });
+  assert.ok(m.files['src/care/update.js']); assert.ok(m.files['index.html']);
+  assert.ok(!('release.json' in m.files));
 });
 
 // ---------- lessons and improvement ----------
@@ -226,4 +222,15 @@ test('improve: suggests rules, fixes and skills from the Log, never applies them
   assert.ok(ids.includes('denied-web_fetch')); assert.ok(ids.includes('errors-web_search')); assert.ok(ids.includes('model-errors'));
   assert.equal(e.rules.toJSON().length, 0);
   assert.ok(s.every((x) => x.title && x.why && x.action));
+});
+
+test('version constant matches package.json, and the service worker caches every source file', async () => {
+  const { VERSION } = await import('../src/version.js');
+  const pkg = JSON.parse(await readFile('package.json', 'utf8'));
+  assert.equal(VERSION, pkg.version);
+  const sw = await readFile('sw.js', 'utf8');
+  const { readdir } = await import('node:fs/promises');
+  const walk = async (d) => (await Promise.all((await readdir(d, { withFileTypes: true })).map(async (e) => (e.isDirectory() ? walk(`${d}/${e.name}`) : [`${d}/${e.name}`])))).flat();
+  for (const f of await walk('src')) assert.ok(sw.includes(`'${f}'`), `sw.js is missing ${f}`);
+  assert.ok(sw.includes(`jini-base-${VERSION}`));
 });
