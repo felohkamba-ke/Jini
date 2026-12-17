@@ -80,7 +80,7 @@ export function extraApi({ engine, hub, store, getConfig, setConfig, getExtras, 
     // ----- Core settings (folders, sites, hooks, Telegram, voice, calls, updates) -----
     if (p === '/api/config' && method === 'GET') {
       const cfg = await getConfig();
-      return json(res, 200, { ...cfg, hooks: Object.fromEntries(Object.entries(cfg.hooks).map(([id, h]) => [id, { action: h.action, hasSecret: !!h.secret }])), hasTelegramToken: !!(await store.get('secret:telegram')), hasTwilioToken: !!(await store.get('secret:twilio')) });
+      return json(res, 200, { ...cfg, hooks: Object.fromEntries(Object.entries(cfg.hooks).map(([id, h]) => [id, { action: h.action, hasSecret: !!h.secret }])), hasTelegramToken: !!(await store.get('secret:telegram')), hasTwilioToken: !!(await store.get('secret:twilio')), hasWhatsAppToken: !!(await store.get('secret:whatsapp-token')), hasWhatsAppSecret: !!(await store.get('secret:whatsapp-appsecret')) });
     }
     if (p === '/api/config' && method === 'PUT') {
       const b = await readBody(req);
@@ -90,6 +90,8 @@ export function extraApi({ engine, hub, store, getConfig, setConfig, getExtras, 
       if (b.hooks) next.hooks = Object.fromEntries(Object.entries(b.hooks).map(([id, h]) => [id, { action: h.action || { type: 'notify' }, secret: h.secret || cur.hooks[id]?.secret || '' }]));
       for (const [id, h] of Object.entries(next.hooks)) if (!/^[a-z0-9-]{1,40}$/.test(id) || (h.secret || '').length < 16) return json(res, 400, { error: 'Hook ids use letters, numbers and dashes. Each needs a secret of at least 16 characters.' });
       if (typeof b.telegramToken === 'string' && b.telegramToken.trim()) await store.set('secret:telegram', b.telegramToken.trim());
+      if (b.whatsapp) next.whatsapp = { ownerNumbers: (b.whatsapp.ownerNumbers || []).map((n) => String(n).replace(/\D/g, '')).filter(Boolean).slice(0, 5), phoneNumberId: String(b.whatsapp.phoneNumberId || '').replace(/\D/g, '') };
+      for (const [k, key] of [['whatsappToken', 'secret:whatsapp-token'], ['whatsappAppSecret', 'secret:whatsapp-appsecret'], ['whatsappVerify', 'secret:whatsapp-verify']]) if (typeof b[k] === 'string' && b[k].trim()) await store.set(key, b[k].trim());
       if (typeof b.twilioToken === 'string' && b.twilioToken.trim()) await store.set('secret:twilio', b.twilioToken.trim());
       try { await setConfig(next); } catch (e) { return json(res, 400, { error: e.message }); }
       return json(res, 200, { ok: true });

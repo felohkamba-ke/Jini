@@ -25,6 +25,9 @@ import { Facts } from './facts.js';
 import { Entities } from './entities.js';
 import { CoreMemory } from './coremem.js';
 import { memoryV2Tools, applyMemoryUndo } from './memory-tools.js';
+import { createLife } from './life/tools.js';
+import { playbookFor } from './playbooks.js';
+import { packTools } from './packs/index.js';
 import { buildContext, universalSearch } from './context.js';
 import { Lessons, lessonTools, detectCorrection } from './care/lessons.js';
 import { checkHealth } from './care/health.js';
@@ -37,6 +40,7 @@ export const DEFAULT_SETTINGS = {
   priceIn: 0, priceOut: 0, dailyCost: 0, dailyTokens: 0,
   search: { provider: 'wikipedia', url: '' },
   mcp: [], // [{ id, name, url, risk }]  (tokens live in secret:mcp:<id>)
+  tzOffsetMin: null, // minutes from UTC for "today" and "tomorrow"; null means this device's own clock
   updateUrl: '', updateKey: '', // where new versions are announced, and the signing key to trust (optional)
 };
 
@@ -68,23 +72,28 @@ export async function createEngine({ store, fetchImpl: rawFetch, askOwner, now =
   const savedLock = await store.get('safety:locked');
   if (savedLock) gate.locked = savedLock;
   const facts = new Facts(store, now), entities = new Entities(store), coremem = new CoreMemory(store), lessons = new Lessons(store, now);
+  const lifeKit = createLife({ store, tasks, now, tz: () => (Number.isFinite(s.tzOffsetMin) ? s.tzOffsetMin : -now().getTimezoneOffset()) });
+  const packKit = packTools({ store, now });
   const toolbox = buildTools({
     memory, notes, tasks, fetchImpl, now, store,
     extra: [
       ...handsTools({ store, fetchImpl, searchConfig: () => engine.settings.search }),
       ...memoryV2Tools({ facts, entities, coremem, memory, notes, tasks, store, journal, now }),
       ...lessonTools(lessons),
+      ...lifeKit.tools,
+      ...packKit.tools,
     ],
   });
   toolbox.undoHandlers.push((u) => applyMemoryUndo(u, { facts, entities, memory, coremem }));
+  toolbox.undoHandlers.push(lifeKit.undo, packKit.undo);
   const agent = new Agent({ model: new OfflineModel(), toolbox, gate, journal, memory, now, onEvent, redact, observe: (name, outcome) => outcome === 'blocked' ? null : trust.record(name, outcome),
-    context: (text) => buildContext({ query: text, coremem, facts, entities, memory, notes, tasks, lessons, now }), correcting: detectCorrection });
+    context: async (text) => { const c = await buildContext({ query: text, coremem, facts, entities, memory, notes, tasks, lessons, now }); const pb = playbookFor(text); return pb ? { ...c, text: [c.text, pb].filter(Boolean).join('\n\n') } : c; }, correcting: detectCorrection });
   const skills = new Skills(store);
   const scheduler = new Scheduler(store);
   const missions = new Missions({ store, agent, now, onEvent });
 
   const engine = {
-    settings: s, facts, entities, coremem, lessons, ledger, trust, quarantine, store, memory, notes, tasks, journal, meter, gate, rules, toolbox, agent, skills, scheduler, missions, redact, mcpErrors: {},
+    settings: s, life: lifeKit.life, research: packKit.research, facts, entities, coremem, lessons, ledger, trust, quarantine, store, memory, notes, tasks, journal, meter, gate, rules, toolbox, agent, skills, scheduler, missions, redact, mcpErrors: {},
 
     async setModel() {
       const apiKey = (await store.get('secret:apikey')) || '';

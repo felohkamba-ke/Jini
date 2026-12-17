@@ -47,3 +47,16 @@ Run all tests: `npm test` (169 tests). Browser checks were run with Playwright a
 * GitHub Pages must be enabled by the repo owner (Settings, Pages, "GitHub Actions").
 * There is no Android companion app. The protocol is documented so one can be built.
 * Local models on phones are untested.
+
+
+## v0.4 additions
+| Requirement | State | Evidence |
+|---|---|---|
+| WhatsApp: signed messages, owner only, 24h window, buttons, no "always" | verified against a simulated API | tests/whatsapp.test.js, tests/life-engine.test.js |
+| WhatsApp against a real Meta account | implemented, not verified | needs your account |
+| Day planner, promises, money, habits, study cards | verified | tests/life.test.js, tests/life-engine.test.js, real-browser Today screen |
+| Engineering, planning, architecture, code, work, research helpers | verified (formulas checked against hand calculations) | tests/packs.test.js |
+| Folder code tools stay inside connected folders, skip secrets | verified | tests/life-engine.test.js |
+| Owner button presses skip the question but keep lock, Log, Undo | verified | tests/life-engine.test.js |
+| Offline cache install (a duplicate file entry once broke it) | verified, with a test that prevents it | tests/care.test.js, real browser |
+| Not built: Android companion app, daily-life data sync between devices | not built | |

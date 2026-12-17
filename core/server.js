@@ -16,6 +16,7 @@ import { Webhooks } from './webhooks.js';
 import { Triggers } from './triggers.js';
 import { Telegram } from './telegram.js';
 import { Router } from './router.js';
+import { WhatsApp } from './whatsapp.js';
 import { DiskCache } from './updater.js';
 import { Updater, MemoryCache } from '../src/care/update.js';
 import { createDeviceServer } from './device-server.js';
@@ -38,6 +39,7 @@ export async function createCore({ store, token, appDir = null, origin = '', fet
   const fails = new Map();   // ip -> [timestamps]
   let note = notifier;
   let router = null;
+  let whatsapp = null;
 
   const askOwner = ({ tool, args, reason, risk }) => hub.request({ tool, args, reason, risk });
   hub.on((type, a) => {
@@ -64,7 +66,13 @@ export async function createCore({ store, token, appDir = null, origin = '', fet
     if (extras) await extras.closeBrowser();
     extras = await applyExtras({ engine, store, fetchImpl, config, deviceTransport: deviceServer.transport, trashDir, deps });
     extras.deviceConnected = () => deviceServer.connected();
-    router = new Router({ engine, hub, allow: { telegram: (config.telegram?.ownerIds || []).map(String) }, quiet: config.quiet, now });
+    router = new Router({ engine, hub, allow: { telegram: (config.telegram?.ownerIds || []).map(String), whatsapp: (config.whatsapp?.ownerNumbers || []).map((n) => String(n).replace(/\D/g, '')) }, quiet: config.quiet, now });
+    const oldWa = whatsapp; oldWa?.close();
+    whatsapp = (fetchImpl && config.whatsapp?.phoneNumberId && (config.whatsapp.ownerNumbers || []).length)
+      ? new WhatsApp({ fetchImpl, getToken: async () => store.get('secret:whatsapp-token'), getAppSecret: async () => store.get('secret:whatsapp-appsecret'), getVerifyToken: async () => store.get('secret:whatsapp-verify'),
+        phoneNumberId: config.whatsapp.phoneNumberId, ownerNumbers: config.whatsapp.ownerNumbers, hub, now, onText: async (m) => (await router.handle(m)).reply })
+      : null;
+    if (whatsapp && oldWa) { whatsapp.lastInbound = oldWa.lastInbound; whatsapp.seen = oldWa.seen; }
     webhooks.hooks = config.hooks || {};
   }
   const hookAction = async (ev) => {
@@ -233,6 +241,18 @@ export async function createCore({ store, token, appDir = null, origin = '', fet
     if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
     try {
       if (url.pathname === '/health') return json(res, 200, { ok: true });
+      if (url.pathname === '/whatsapp' && req.method === 'GET') {
+        if (!whatsapp) return json(res, 404, { error: 'Not set up.' });
+        const r = await whatsapp.verify(Object.fromEntries(url.searchParams));
+        res.writeHead(r.status, { 'content-type': 'text/plain' }); return res.end(r.body);
+      }
+      if (url.pathname === '/whatsapp' && req.method === 'POST') {
+        if (!whatsapp) return json(res, 404, { error: 'Not set up.' });
+        const chunks = []; let n = 0;
+        for await (const c of req) { n += c.length; if (n > 270_000) return json(res, 413, { error: 'Too large.' }); chunks.push(c); }
+        const r = await whatsapp.receive(Object.fromEntries(Object.entries(req.headers)), Buffer.concat(chunks).toString('utf8'));
+        res.writeHead(r.status); return res.end();
+      }
       if (req.method === 'POST' && url.pathname.startsWith('/hook/')) {
         const chunks = []; let n = 0;
         for await (const c of req) { n += c.length; if (n > 70_000) return json(res, 413, { error: 'Too large.' }); chunks.push(c); }
@@ -289,7 +309,7 @@ export async function createCore({ store, token, appDir = null, origin = '', fet
   timer.unref?.();
 
   return {
-    engine, server, approvals, hub, runs, triggers, updater, deviceServer, router: () => router,
+    engine, server, approvals, hub, whatsapp: () => whatsapp, runs, triggers, updater, deviceServer, router: () => router,
     listen: (port, host = '127.0.0.1') => new Promise((r) => server.listen(port, host, () => { startChannels().catch(() => {}); r(server.address()); })),
     async close() { clearInterval(timer); telegram?.stop(); hub.denyAll('close'); deviceServer.close(); await extras?.closeBrowser();  server.closeAllConnections?.(); await new Promise((r) => server.close(r)); store.flush?.(); },
   };

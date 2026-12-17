@@ -240,6 +240,9 @@ export const OFFLINE_HELP = [
   '• note: <text>   • find notes <words>',
   '• task: <title>   • list tasks   • done <words from title>',
   '• calc <sum>   • what time is it   • /morning-brief',
+  '• my day   • plan tomorrow   • spent 500 on lunch   • my money   • who owes',
+  '• promise to Amina: send CV by friday   • habit done reading   • review',
+  '• convert 60 mph to km/h   • tyre 205/55R16',
   'Add a model in Settings for open-ended help.',
 ].join('\n');
 
@@ -264,6 +267,21 @@ export class OfflineModel {
     const say = (content) => ({ content, toolCalls: [] });
     let m;
 
+    if (/^(?:my day|what(?:'s| is) my day|(?:plan|schedule) (?:my )?(?:day|today)|brief me|life brief)\b/i.test(text)) return reply(call('life_brief'));
+    if ((m = text.match(/^(?:plan|schedule) (?:my )?(tomorrow|kesho|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i))) return reply(call('plan_day', { date: m[1] }));
+    if (/^(?:plan|show) (?:my )?week\b/i.test(text)) return reply(call('plan_week'));
+    if ((m = text.match(/^(?:i )?(?:spent|paid)\s+([\d.,]+)\s*(?:on|for)?\s*(.*)$/i)) && Number(m[1].replace(/,/g, '')) > 0) return reply(call('money_add', { kind: 'expense', amount: Number(m[1].replace(/,/g, '')), category: (m[2] || 'other').trim().split(/\s+/).slice(-1)[0] || 'other', note: m[2] || '' }));
+    if ((m = text.match(/^(?:i )?(?:received|earned|got paid)\s+([\d.,]+)\s*(?:for|from)?\s*(.*)$/i)) && Number(m[1].replace(/,/g, '')) > 0) return reply(call('money_add', { kind: 'income', amount: Number(m[1].replace(/,/g, '')), category: 'income', note: m[2] || '' }));
+    if (/^(?:how much (?:did i|have i) spen[dt]|money summary|my money|budget)\b/i.test(text)) return reply(call('money_summary'));
+    if (/^(?:who owes|my debts|debts)\b/i.test(text)) return reply(call('debt_list'));
+    if ((m = text.match(/^promise(?: to)?\s+([A-Za-z][\w ]{0,30}?)\s*:\s*(.+?)(?:\s+by\s+(.+))?$/i))) return reply(call('promise_add', { who: m[1].trim(), text: m[2].trim(), ...(m[3] ? { due: m[3].trim() } : {}) }));
+    if (/^(?:my )?promises$/i.test(text)) return reply(call('promise_list'));
+    if ((m = text.match(/^habit (?:done|check)\s+(.+)$/i))) return reply(call('habit_check', { name: m[1].trim() }));
+    if ((m = text.match(/^habit add\s+(.+)$/i))) return reply(call('habit_add', { name: m[1].trim() }));
+    if (/^(?:my )?habits$/i.test(text)) return reply(call('habit_status'));
+    if (/^(?:review|study|flash ?cards?)$/i.test(text)) return reply(call('card_review'));
+    if ((m = text.match(/^convert\s+(-?[\d.]+)\s*([^\s]+)\s+(?:to|in|into)\s+([^\s]+)$/i))) return reply(call('convert_units', { value: Number(m[1]), from: m[2], to: m[3] }));
+    if ((m = text.match(/^tyre\s+(\d{3}\/\d{2}\s*Z?R\s*\d{2})$/i))) return reply(call('tyre_size', { code: m[1] }));
     if (/^\/?(morning[- ]?brief|brief|good morning)\b/i.test(text)) {
       return reply(call('time_now'), call('task_list', { status: 'open' }));
     }

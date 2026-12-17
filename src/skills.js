@@ -8,6 +8,11 @@ export const BUILT_IN_SKILLS = [
     steps: [{ tool: 'time_now' }, { tool: 'task_list', args: { status: 'open' } }],
   },
   {
+    name: 'my-day',
+    description: 'Your whole day: plan, late promises, habits, study cards, budget, money owed to you.',
+    steps: [{ tool: 'life_brief' }],
+  },
+  {
     name: 'memory-digest',
     description: 'Your ten most recent memories.',
     steps: [{ tool: 'recall', args: { query: '', limit: 10 } }],

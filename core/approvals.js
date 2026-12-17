@@ -52,7 +52,7 @@ export class ApprovalHub {
     if (!authenticated) return { ok: false, reason: 'Only the owner can answer.' };
     if (!['once', 'always', 'deny'].includes(decision)) return { ok: false, reason: 'Decision must be once, always or deny.' };
     let d = decision;
-    if (d === 'always' && (a.tool.risk === 'external' || a.risk?.level === 'high' || channel === 'voice' || channel === 'telegram')) d = 'once';
+    if (d === 'always' && (a.tool.risk === 'external' || a.risk?.level === 'high' || channel === 'voice' || channel === 'telegram' || channel === 'whatsapp')) d = 'once';
     this.finish(a, d, channel);
     return { ok: true, decision: d, downgraded: d !== decision };
   }

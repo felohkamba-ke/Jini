@@ -3,7 +3,7 @@
 // - A verified update is staged in "jini-app-<version>" by the page. A tiny pointer (jini-pointer) says which cache to serve.
 //   The page only moves the pointer when the owner says yes, and moves it back if the new version fails its checks.
 // Model calls and anything not on this site always go to the network.
-const BASE = 'jini-base-0.3.0';
+const BASE = 'jini-base-0.4.0';
 const POINTER = 'jini-pointer';
 const FILES = ['./',
   'index.html',
@@ -37,11 +37,27 @@ const FILES = ['./',
   'src/journal.js',
   'src/learn.js',
   'src/ledger.js',
+  'src/life/commitments.js',
+  'src/life/habits.js',
+  'src/life/money.js',
+  'src/life/planner.js',
+  'src/life/study.js',
+  'src/life/tools.js',
+  'src/life/when.js',
   'src/mcp.js',
   'src/memory-tools.js',
   'src/meter.js',
   'src/missions.js',
   'src/models.js',
+  'src/packs/arch.js',
+  'src/packs/code.js',
+  'src/packs/engineering.js',
+  'src/packs/index.js',
+  'src/packs/planning.js',
+  'src/packs/research.js',
+  'src/packs/units.js',
+  'src/packs/work.js',
+  'src/playbooks.js',
   'src/profiles.js',
   'src/quarantine.js',
   'src/redact.js',

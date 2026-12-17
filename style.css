@@ -30,8 +30,10 @@ button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:3px solid var(--ask);outline-offset:2px}
 
-.tabs{position:fixed;inset:auto 0 0 0;display:grid;grid-template-columns:repeat(6,1fr);background:var(--sheet);border-top:2px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
-.tabs button{min-height:var(--bar);border:0;background:none;font-size:.9rem;position:relative}
+.tabs{position:fixed;inset:auto 0 0 0;display:grid;grid-template-columns:repeat(7,1fr);background:var(--sheet);border-top:2px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+.tabs button{min-height:var(--bar);border:0;background:none;font-size:.9rem;position:relative;padding:0 2px}
+@media (max-width:480px){.tabs button{font-size:.72rem}}
+.stack{display:grid;gap:.4rem;margin:.4rem 0}.grow{flex:1}.brief{font-size:.85rem}
 .tabs button[aria-current=page]{font-weight:700}
 .tabs button[aria-current=page]::before{content:"";position:absolute;top:-2px;left:20%;right:20%;height:4px;background:var(--ink)}
 

@@ -20,7 +20,9 @@ export function analyzeRisk(tool, args = {}, ctx = {}) {
   const text = JSON.stringify(args || {});
   const nm = String(tool.name).replace(/[_:.-]+/g, ' ');
   if (DESTRUCTIVE.test(nm) || DESTRUCTIVE.test(text.slice(0, 2000))) { score += 15; reasons.push('It looks like it deletes or overwrites something.'); }
-  if (MONEY.test(nm) || MONEY.test(text.slice(0, 2000))) { score += 35; reasons.push('It may involve money.'); }
+  // Built-in notebook tools (no outside source) only RECORD money in Jini's own books, they never move any.
+  const bookkeeping = tool.bookkeeping === true && !tool.source;
+  if (!bookkeeping && (MONEY.test(nm) || MONEY.test(text.slice(0, 2000)))) { score += 35; reasons.push('It may involve money.'); }
   if (text.length > 20000) { score += 10; reasons.push('It carries a lot of data.'); }
   if (/^device_/.test(tool.name) || /^phone_/.test(tool.name)) { score += 30; reasons.push('It controls your phone screen.'); }
   if (/^call_|^sms_/.test(tool.name)) { score += 20; reasons.push('It contacts another person.'); }

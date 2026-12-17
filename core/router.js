@@ -23,7 +23,7 @@ export class Router {
   // Should a message be pushed right now? Essential things (approvals for family calls, alerts, the lock) always go.
   shouldNotify({ essential = false } = {}) { return essential || !this.inQuiet(); }
 
-  format(channel, text) { return channel === 'telegram' ? clip(text, 3500) : clip(text, 8000); }
+  format(channel, text) { return channel === 'telegram' || channel === 'whatsapp' ? clip(text, 3500) : clip(text, 8000); }
 
   async handle({ channel, sender, text }) {
     if (!this.isOwner(channel, sender)) return { ignored: true };

@@ -3,6 +3,7 @@
 
 import { fsTools } from './fs-tools.js';
 import { docTools } from './doc-tools.js';
+import { devTools } from './dev-tools.js';
 import { createBrowser, playwrightDriver } from './browser.js';
 import { createVoice } from './voice.js';
 import { DeviceBridge } from '../src/device.js';
@@ -13,6 +14,7 @@ export const DEFAULT_CONFIG = {
   browserDomains: [],     // sites Jini may open
   hooks: {},              // { id: { secret, action } }  (secret stored here is the webhook signing secret)
   telegram: { ownerIds: [] },
+  whatsapp: { ownerNumbers: [], phoneNumberId: '' },
   device: { enabled: false },
   voice: {},              // { stt: { cmd, args, model }, tts: { cmd, args, voice } }
   twilio: { accountSid: '', from: '', ownerName: 'the owner', ownerNumber: '', essential: [], blocked: [], recording: false },
@@ -20,7 +22,7 @@ export const DEFAULT_CONFIG = {
   quiet: null,            // { from: '22:00', to: '06:00' }
 };
 
-const SOURCES = ['ext:fs', 'ext:doc', 'ext:browser', 'ext:phone', 'ext:device'];
+const SOURCES = ['ext:fs', 'ext:doc', 'ext:dev', 'ext:browser', 'ext:phone', 'ext:device'];
 
 export async function applyExtras({ engine, store, fetchImpl, config, deviceTransport, trashDir, deps = {} }) {
   for (const s of SOURCES) engine.toolbox.removeSource(s);
@@ -32,6 +34,7 @@ export async function applyExtras({ engine, store, fetchImpl, config, deviceTran
     out.fs = fsTools({ roots: config.folders, trashDir });
     engine.toolbox.add(tag(out.fs.tools, 'ext:fs'));
     engine.toolbox.add(tag(docTools({ files: out.fs }), 'ext:doc'));
+    engine.toolbox.add(tag(devTools({ files: out.fs }), 'ext:dev'));
     const h = (u) => out.fs.applyFsUndo(u); h.ext = true;
     engine.toolbox.undoHandlers.push(h);
   }

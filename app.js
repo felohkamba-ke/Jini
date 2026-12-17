@@ -89,12 +89,12 @@ function askOwner({ tool, args, reason }) {
 
 // ---------- navigation ----------
 const main = $('#main');
-let tab = 'talk';
+let tab = 'today';
 const thread = [];
 const history = [];
 let busy = false;
 window.__jiniBooted = false;
-const views = () => ({ talk: viewTalk, log: viewLog, things: viewThings, missions: viewMissions, care: viewCare, settings: viewSettings });
+const views = () => ({ today: viewToday, talk: viewTalk, log: viewLog, things: viewThings, missions: viewMissions, care: viewCare, settings: viewSettings });
 
 function show(next) {
   tab = next;
@@ -105,6 +105,50 @@ function show(next) {
   views()[tab]();
 }
 $('#tabs').addEventListener('click', (e) => e.target.dataset.tab && show(e.target.dataset.tab));
+
+
+// ---------- Today ----------
+let cardShown = null;
+async function lifeCall(name, args) {
+  const r = await agent.callTool(name, args, { source: 'owner-ui', owner: true });
+  if (r.ok === false || r.denied) alert(r.denied ? 'Okay, I did not do that.' : String(r.content || 'That did not work.').replace(/^<[^>]+>\s*|\s*<\/[^>]+>$/g, ''));
+  return r;
+}
+function quickForm(title, fields, name, build, hint) {
+  const inputs = fields.map(([label, attrs]) => h('input', { type: 'text', 'aria-label': label, placeholder: label, ...attrs }));
+  return h('form', { class: 'card', onsubmit: async (e) => {
+    e.preventDefault();
+    const vals = inputs.map((i) => i.value.trim());
+    if (!vals[0]) return;
+    const r = await lifeCall(name, build(vals));
+    if (r.ok !== false && !r.denied) viewToday();
+  } }, h('div', { class: 'head' }, h('strong', {}, title), hint ? h('span', { class: 'muted' }, hint) : null), h('div', { class: 'stack' }, ...inputs), h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'submit' }, 'Save')));
+}
+async function viewToday() {
+  main.replaceChildren(h('h2', {}, 'Today'), h('p', { class: 'muted' }, 'Working out your day...'));
+  const text = await engine.life.brief();
+  const habits = await engine.life.habits.status();
+  const due = await engine.life.study.due({ limit: 1 });
+  const cardBox = h('div', { class: 'card' });
+  if (due.length) {
+    const c = due[0];
+    cardBox.append(h('div', { class: 'head' }, h('strong', {}, 'Study card'), h('span', { class: 'muted' }, c.deck)), h('p', {}, c.front));
+    if (cardShown === c.id) {
+      cardBox.append(h('p', {}, h('strong', {}, c.back)), h('div', { class: 'row' }, ...[['Again', 1], ['Hard', 3], ['Good', 4], ['Easy', 5]].map(([label, q]) =>
+        h('button', { class: 'btn small', type: 'button', onclick: async () => { await lifeCall('card_grade', { id: c.id, quality: q }); cardShown = null; viewToday(); } }, label))));
+    } else cardBox.append(h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'button', onclick: () => { cardShown = c.id; viewToday(); } }, 'Show answer')));
+  } else cardBox.append(h('strong', {}, 'Study cards'), h('p', { class: 'muted' }, 'Nothing due. Add cards in Talk: "card add".'));
+  const parts = [h('h2', {}, 'Today'),
+    h('div', { class: 'card' }, h('pre', { class: 'brief' }, text)),
+    habits.length ? h('div', { class: 'card' }, h('strong', {}, 'Habits'), ...habits.map((x) => h('div', { class: 'row' }, h('span', { class: 'grow' }, `${x.name} (streak ${x.current})`),
+      h('button', { class: 'btn small', type: 'button', disabled: x.doneToday, onclick: async () => { await lifeCall('habit_check', { name: x.id }); viewToday(); } }, x.doneToday ? 'Done' : 'Tick')))) : null,
+    cardBox,
+    quickForm('Spent or received', [['Amount, e.g. 500'], ['What for (food, fees, salary)']], 'money_add', ([a, c]) => ({ kind: /^(salary|income|pay)/i.test(c) ? 'income' : 'expense', amount: Number(a.replace(/,/g, '')), category: c || 'other' }), 'words like salary count as income'),
+    quickForm('Promise', [['What was promised'], ['To whom'], ['By when, e.g. friday']], 'promise_add', ([t, w, d]) => ({ text: t, who: w, ...(d ? { due: d } : {}) })),
+    quickForm('Event', [['Title'], ['Day, e.g. tomorrow'], ['Start, e.g. 9am'], ['End, e.g. 11am']], 'event_add', ([t, d, s2, e2]) => ({ title: t, date: d, start: s2, end: e2 })),
+  ];
+  main.replaceChildren(...parts.filter(Boolean));
+}
 
 // ---------- Talk ----------
 function jobCard({ seq, name, risk, args, state, undoable, onUndo }) {
@@ -679,5 +723,5 @@ async function viewSettings() {
 }
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
-show('talk');
+show('today');
 window.__jiniBooted = true;

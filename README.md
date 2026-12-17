@@ -83,3 +83,17 @@ Layout: `src/` is the engine (testable in Node), `app.js` + `index.html` + `styl
 Jini borrows *ideas* (not code) from open projects: approval before acting and skills from finished tasks (Mika), tiered routing (PokeClaw), plugin-style skills and sandboxing warnings (OpenClaw), memory with citations (OpenHuman), and the owner-controlled, portable, explainable principles of the ORIGIN project.
 
 MIT licence.
+
+
+## v0.4: Jini helps with everyday life, work and study
+
+Opens on **Today**: your plan for the day, promises you owe and are owed, habits, study cards and money, in one view.
+
+- **Daily life:** day and week planner (fits tasks and promises around fixed events and says what does not fit), promises, habits with streaks, study cards with spaced repetition, money notes with budgets and who-owes-whom. Notebook only: Jini never moves money and refuses to store account numbers or PINs.
+- **Engineering (automotive first):** unit conversion, tyre size, road speed per gear, power and torque, engine size and compression ratio, stopping distance, wheel force, Ohm's law, fuel cost. Working is always shown.
+- **Planning and work:** critical path, weighted decisions, three-point estimates, date maths, time zones, action items from meeting notes, summaries, letter templates in English and Swahili, readability.
+- **Architecture:** capacity sizing, downtime maths, security question lists (STRIDE), decision records.
+- **Coding:** regex tester, JSON checker with line and column, diff, outline, TODO finder, hashes; on connected folders: project scan, code search, file outline.
+- **Research:** notebook that keeps every claim with its source, then writes a cited brief that lists its own weak spots.
+- **WhatsApp** (see docs/WHATSAPP.md), alongside Telegram and the app.
+- Works with no AI model for the commands above ("my day", "spent 500 on lunch", "convert 60 mph to km/h", "tyre 205/55R16"). With a model, Jini adds short working habits for each kind of job.

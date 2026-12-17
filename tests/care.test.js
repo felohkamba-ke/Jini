@@ -232,5 +232,9 @@ test('version constant matches package.json, and the service worker caches every
   const { readdir } = await import('node:fs/promises');
   const walk = async (d) => (await Promise.all((await readdir(d, { withFileTypes: true })).map(async (e) => (e.isDirectory() ? walk(`${d}/${e.name}`) : [`${d}/${e.name}`])))).flat();
   for (const f of await walk('src')) assert.ok(sw.includes(`'${f}'`), `sw.js is missing ${f}`);
+  // A repeated address makes the browser refuse the whole offline cache (Cache.addAll rejects duplicates), so the app would never install.
+  const listed = [...sw.matchAll(/^\s*'([^']+)'[,\]]/gm)].map((m) => m[1]);
+  assert.equal(new Set(listed).size, listed.length, 'sw.js lists a file twice');
+  for (const f of listed.filter((x) => x !== './')) await readFile(f); // and every listed file really exists
   assert.ok(sw.includes(`jini-base-${VERSION}`));
 });

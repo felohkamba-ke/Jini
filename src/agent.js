@@ -46,7 +46,9 @@ export class Agent {
   }
 
   // The one door every action goes through, whether it came from the model, a skill or a routine.
-  async callTool(name, args = {}, { source = 'model', allow = null } = {}) {
+  // owner: true is for buttons the owner presses themselves in the app (never reachable from a model's tool call).
+  // It skips the "are you sure?" question but keeps everything else: the lock, validation, the Log and Undo.
+  async callTool(name, args = {}, { source = 'model', allow = null, owner = false } = {}) {
     const tool = this.toolbox.get(name);
     if (!tool) {
       await this.journal.append('tool.rejected', { name, source, reason: 'unknown tool' });
@@ -64,7 +66,7 @@ export class Agent {
     const proposed = await this.journal.append('tool.proposed', { name, args, risk: tool.risk, source });
     this.onEvent({ type: 'proposed', seq: proposed.seq, name, args, risk: tool.risk, source });
 
-    const decision = await this.gate.check(tool, args);
+    const decision = owner && !this.gate.locked && tool.risk !== 'external' ? { allowed: true, how: 'owner-click' } : await this.gate.check(tool, args);
     await this.journal.append(
       'tool.decision',
       { ref: proposed.seq, name, allowed: decision.allowed, how: decision.how, ...(decision.reason ? { reason: decision.reason } : {}) },

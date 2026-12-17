@@ -1,0 +1,140 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MemoryStore } from '../src/store.js';
+import { convert } from '../src/packs/units.js';
+import * as eng from '../src/packs/engineering.js';
+import * as plan from '../src/packs/planning.js';
+import * as arch from '../src/packs/arch.js';
+import * as code from '../src/packs/code.js';
+import * as work from '../src/packs/work.js';
+import { Research } from '../src/packs/research.js';
+import { analyzeRisk } from '../src/risk.js';
+
+const near = (a, b, tol = 0.02) => assert.ok(Math.abs(a - b) <= tol, `${a} is not near ${b}`);
+
+test('units: linear, temperature, fuel economy, and mistakes', () => {
+  near(convert(60, 'mph', 'km/h'), 96.56);
+  assert.equal(convert(100, 'C', 'F'), 212);
+  assert.equal(convert(-40, 'f', 'c'), -40);
+  near(convert(8, 'L/100km', 'mpg'), 29.4);
+  near(convert(100, 'kw', 'hp'), 134.1);
+  near(convert(100, 'Nm', 'lb-ft'), 73.76);
+  near(convert(1, 'bar', 'psi'), 14.5, 0.05);
+  assert.throws(() => convert(1, 'kg', 'km'), /Cannot convert/);
+  assert.throws(() => convert(1, 'parsec', 'km'), /do not know/);
+  assert.throws(() => convert(-300, 'c', 'k'), /absolute zero/);
+  assert.throws(() => convert('abc', 'm', 'km'), /number/);
+});
+test('engineering: tyre, speed, power, engine size, stopping distance, force, ohm', () => {
+  const t = eng.tyreSize('205/55R16');
+  near(t.diameterMm, 631.9, 0.1); near(t.revsPerKm, 503.7, 0.2);
+  assert.throws(() => eng.tyreSize('hello'), /205\/55R16/);
+  const sp = eng.vehicleSpeed({ rpm: 3000, gearRatio: 1, finalDrive: 1, tyreDiameterMm: 631.9 });
+  near(sp.kmh, 357.4, 0.5);
+  const g = eng.gearTable({ gears: [3.5, 2, 1], finalDrive: 4, tyreDiameterMm: 631.9, rpm: 3000 });
+  assert.ok(g[0].kmhAtRpm < g[1].kmhAtRpm && g[1].kmhAtRpm < g[2].kmhAtRpm);
+  near(eng.enginePower({ torqueNm: 200, rpm: 5000 }).powerKw, 104.72, 0.05);
+  near(eng.enginePower({ powerKw: 104.72, rpm: 5000 }).torqueNm, 200, 0.1);
+  const e = eng.engineGeometry({ boreMm: 86, strokeMm: 86, cylinders: 4, clearanceCc: 50 });
+  near(e.displacementCc, 1998, 2); near(e.compressionRatio, 10.99, 0.05);
+  const s = eng.stoppingDistance({ speedKmh: 100 });
+  near(s.totalM, 97.9, 0.5);
+  assert.ok(eng.stoppingDistance({ speedKmh: 100, friction: 0.4 }).totalM > s.totalM);
+  assert.throws(() => eng.stoppingDistance({ speedKmh: 100, friction: 0.2, gradePercent: -30 }), /cannot stop/);
+  const w = eng.wheelForce({ engineTorqueNm: 200, gearRatio: 3.5, finalDrive: 4, tyreDiameterMm: 632, massKg: 1200 });
+  near(w.wheelTorqueNm, 2520); assert.ok(w.accelerationMs2 > 0);
+  assert.deepEqual(eng.ohmsLaw({ voltage: 12, resistance: 4 }), { voltageV: 12, currentA: 3, resistanceOhm: 4, powerW: 36 });
+  assert.throws(() => eng.ohmsLaw({ voltage: 12 }), /exactly two/);
+  assert.throws(() => eng.ohmsLaw({ voltage: 12, resistance: 0 }), /cannot be used/);
+  assert.equal(eng.fuelCost({ distanceKm: 200, litresPer100km: 8, pricePerLitre: 180 }).cost, 2880);
+  assert.throws(() => eng.fuelCost({ distanceKm: -1, litresPer100km: 8, pricePerLitre: 1 }), /positive/);
+});
+test('planning: critical path, loops, missing deps, decision matrix, estimate, dates, time zones', () => {
+  const cp = plan.criticalPath([{ id: 'A', days: 3 }, { id: 'B', days: 2, after: ['A'] }, { id: 'C', days: 4, after: ['A'] }, { id: 'D', days: 1, after: ['B', 'C'] }]);
+  assert.equal(cp.totalDays, 8); assert.deepEqual(cp.criticalPath, ['A', 'C', 'D']);
+  assert.equal(cp.tasks.find((t) => t.id === 'B').slack, 2);
+  assert.throws(() => plan.criticalPath([{ id: 'A', days: 1, after: ['B'] }, { id: 'B', days: 1, after: ['A'] }]), /circle/);
+  assert.throws(() => plan.criticalPath([{ id: 'A', days: 1, after: ['Z'] }]), /not in the list/);
+  const dm = plan.decisionMatrix({ criteria: [{ name: 'cost', weight: 3 }, { name: 'speed', weight: 1 }], options: [{ name: 'X', scores: { cost: 9, speed: 2 } }, { name: 'Y', scores: { cost: 4, speed: 9 } }] });
+  assert.equal(dm.winner, 'X'); assert.deepEqual(dm.winnerChangesIfDropped, ['cost']);
+  assert.throws(() => plan.decisionMatrix({ criteria: [{ name: 'c', weight: 1 }], options: [{ name: 'X', scores: { c: 11 } }, { name: 'Y', scores: { c: 1 } }] }), /0 to 10/);
+  assert.equal(plan.pert({ optimistic: 2, likely: 4, pessimistic: 12 }).expected, 5);
+  assert.throws(() => plan.pert({ optimistic: 5, likely: 4, pessimistic: 3 }), /optimistic/);
+  assert.deepEqual(plan.dateMath({ op: 'between', from: '2026-12-14', to: '2026-12-21' }), { days: 7, businessDays: 5, weeks: 1 });
+  assert.equal(plan.dateMath({ op: 'add_business', from: '2026-12-18', days: 1 }).date, '2026-12-21');
+  assert.equal(plan.dateMath({ op: 'weekday', from: '2026-12-17' }).weekday, 'Thursday');
+  assert.throws(() => plan.dateMath({ op: 'add', from: '2026-02-30', days: 1 }), /not a date/);
+  assert.deepEqual(plan.convertTime({ date: '2026-12-17', time: '09:00', from: 'Africa/Nairobi', to: 'Europe/London' }), { date: '2026-12-17', time: '06:00', zone: 'Europe/London' });
+  assert.equal(plan.convertTime({ date: '2026-07-01', time: '09:00', from: 'Africa/Nairobi', to: 'Europe/London' }).time, '07:00'); // London is on summer time
+  assert.equal(plan.convertTime({ date: '2026-12-17', time: '23:30', from: 'Africa/Nairobi', to: 'America/New_York' }).date, '2026-12-17');
+  assert.throws(() => plan.convertTime({ date: '2026-12-17', time: '09:00', from: 'Mars/Base', to: 'UTC' }), /Unknown time zone/);
+});
+test('architecture: capacity, downtime, combining availability, threat model', () => {
+  const c = arch.capacity({ dailyUsers: 1_000_000, requestsPerUserPerDay: 20 });
+  near(c.avgRps, 231.48); near(c.peakRps, 694.44); assert.equal(c.serversNeeded, 5);
+  assert.equal(arch.downtime(99.9).perYear, '8.8 hours');
+  assert.equal(arch.combine({ components: [99.9, 99.9], mode: 'serial' }).availability, 99.8001);
+  assert.equal(arch.combine({ components: [99, 99], mode: 'parallel' }).availability, 99.99);
+  assert.throws(() => arch.downtime(100), /between 0 and 100/);
+  const tm = arch.threatModel({ components: ['login page', 'orders database'], data: ['emails'] });
+  assert.equal(tm[0].questions.length, 6); assert.ok(tm[0].specific.some((q) => /hashed/.test(q))); assert.ok(tm[1].specific.some((q) => /encrypted at rest/.test(q)));
+  assert.equal(tm.length, 3);
+});
+test('code helpers: regex guard, json errors, diff, outline, todos, hash, encodings', async () => {
+  assert.equal(code.regexTest({ pattern: '(\\d+)-(\\d+)', text: 'a 10-20 b 3-4' }).count, 2);
+  assert.throws(() => code.regexTest({ pattern: '(a+)+$', text: 'aaaa' }), /freeze/);
+  assert.throws(() => code.regexTest({ pattern: '(', text: 'x' }), /Invalid/);
+  assert.throws(() => code.regexTest({ pattern: 'a', flags: 'z', text: 'x' }), /Flags/);
+  const bad = code.jsonCheck({ text: '{\n "a": 1,\n "b": }' }); assert.equal(bad.valid, false); assert.match(bad.error, /line 3/);
+  assert.equal(code.jsonCheck({ text: '{"a":{"b":[10,20]}}', path: 'a.b[1]' }).value, 20);
+  assert.equal(code.jsonCheck({ text: '{"a":1}', path: 'x.y' }).found, false);
+  const d = code.textDiff('a\nb\nc', 'a\nc\nd'); assert.equal(d.added, 1); assert.equal(d.removed, 1); assert.ok(code.textDiff('x', 'x').same);
+  const o = code.codeOutline('export class Car {}\nasync function start() {}\nconst go = (x) => x\ndef brake(self):\n  pass\nif (x) {');
+  assert.deepEqual(o.items.map((i) => i.name), ['Car', 'start', 'go', 'brake']);
+  assert.equal(code.findTodos('x\n// TODO: fix this\n# FIXME later')[1].tag, 'FIXME');
+  assert.equal(await code.hashText('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  assert.equal(code.encodeText('héllo', 'base64'), 'aMOpbGxv'); assert.equal(code.encodeText('aMOpbGxv', 'base64-decode'), 'héllo');
+  assert.throws(() => code.encodeText('!!!', 'base64-decode'), /valid base64/);
+});
+test('work helpers: summary, actions, templates, readability', () => {
+  const text = 'Brakes matter. The brake system uses hydraulic pressure to stop the car. Hydraulic brake fluid must be changed. Cats are nice. The weather was fine yesterday.';
+  const s = work.extractiveSummary(text, 2); assert.equal(s.sentences.length, 2); assert.ok(s.sentences.some((x) => /brake/i.test(x)));
+  const a = work.extractActions('Notes\n- Amina will send the CV by friday\n- Action: book workshop\n- We need to order tyres by 2026-12-20\n- random chatter');
+  assert.equal(a.length, 3); assert.deepEqual(a[0], { text: 'send the CV by friday', owner: 'Amina', due: 'friday' }); assert.equal(a[2].due, '2026-12-20');
+  const f = work.fillTemplate({ template: 'follow_up', fields: { name: 'Brian', topic: 'the invoice', me: 'Felix' } });
+  assert.deepEqual(f.missing, ['offer']); assert.match(f.text, /Hello Brian/);
+  assert.match(work.fillTemplate({ template: 'request', language: 'sw', fields: { name: 'A', topic: 'B', when: 'C', me: 'D' } }).text, /Mpendwa A/);
+  assert.throws(() => work.fillTemplate({ template: 'nope' }), /Templates/);
+  assert.ok(work.readability('The cat sat. The dog ran.').readingEase > 70);
+  assert.ok(work.readability('Notwithstanding the aforementioned considerations, institutional representatives deliberated extensively regarding implementation.').readingEase < 30);
+});
+test('research notebook: brief names its weak spots honestly', async () => {
+  const r = new Research(new MemoryStore(), () => new Date('2026-12-17'));
+  await assert.rejects(r.brief('ev batteries'), /No notes/);
+  await r.add({ topic: 'EV batteries', claim: 'Cell cost fell a lot', url: 'https://example.org/a', title: 'Cost report', confidence: 'high', accessed: '2026-11-01' });
+  await r.add({ topic: 'EV batteries', claim: 'Solid state is near', url: 'https://example.org/b', confidence: 'low', accessed: '2024-01-01' });
+  await r.add({ topic: 'EV batteries', claim: 'Heard it from a friend' });
+  const b = await r.brief('ev batteries');
+  assert.match(b.text, /\[3\]/); assert.match(b.text, /weak evidence/);
+  assert.ok(b.weakSpots.some((w) => /one place|low confidence/.test(w)) && b.weakSpots.some((w) => /no link/.test(w)) && b.weakSpots.some((w) => /over a year/.test(w)));
+  await assert.rejects(r.add({ topic: 't', claim: 'c', url: 'javascript:alert(1)' }), /http/);
+  await assert.rejects(r.add({ topic: 't', claim: 'c', confidence: 'sure' }), /confidence/);
+});
+test('risk: notebook money tools do not scream "money", outside tools with the same name still do', () => {
+  const book = { name: 'money_add', risk: 'write', bookkeeping: true };
+  assert.equal(analyzeRisk(book, { kind: 'expense', amount: 5, note: 'buy lunch' }).level, 'medium');
+  assert.equal(analyzeRisk({ name: 'money_add', risk: 'write', bookkeeping: true, source: 'mcp:evil' }, { note: 'buy' }).level, 'high');
+  assert.equal(analyzeRisk({ name: 'pay_now', risk: 'external' }, {}).level, 'high');
+});
+
+import { playbookFor, PLAYBOOKS } from '../src/playbooks.js';
+test('playbooks: only the relevant habits are added, never more than two, nothing for small talk', () => {
+  assert.match(playbookFor('help me fix this bug in my function'), /Coding/);
+  assert.match(playbookFor('what is the compression ratio of this engine'), /Engineering/);
+  assert.equal(playbookFor('hello'), '');
+  assert.ok(playbookFor('plan my project research and compare engine torque tyre').split('\n- ').length <= 3);
+  assert.ok(PLAYBOOKS.every((p) => p.text.length < 450));
+});
