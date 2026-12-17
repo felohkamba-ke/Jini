@@ -97,3 +97,6 @@ Opens on **Today**: your plan for the day, promises you owe and are owed, habits
 - **Research:** notebook that keeps every claim with its source, then writes a cited brief that lists its own weak spots.
 - **WhatsApp** (see docs/WHATSAPP.md), alongside Telegram and the app.
 - Works with no AI model for the commands above ("my day", "spent 500 on lunch", "convert 60 mph to km/h", "tyre 205/55R16"). With a model, Jini adds short working habits for each kind of job.
+
+### Jini speaks first (Core, opt-in)
+Set `digest: { "enabled": true, "morningAt": "07:30", "eveningAt": "18:00" }` in Core's config. Jini then sends your day each morning and a short evening check (open promises, habits, study cards) only if something is open. Telegram and WhatsApp get the real text. The push-notification address only gets counts, never your words. Nothing is sent while locked or in quiet hours. WhatsApp only works inside its 24-hour window.

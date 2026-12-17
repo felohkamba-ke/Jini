@@ -17,6 +17,7 @@ import { Triggers } from './triggers.js';
 import { Telegram } from './telegram.js';
 import { Router } from './router.js';
 import { WhatsApp } from './whatsapp.js';
+import { Digest } from './digest.js';
 import { DiskCache } from './updater.js';
 import { Updater, MemoryCache } from '../src/care/update.js';
 import { createDeviceServer } from './device-server.js';
@@ -284,6 +285,14 @@ export async function createCore({ store, token, appDir = null, origin = '', fet
 
   deviceServer.attach(server);
 
+  const digest = new Digest({
+    store, engine, now, getConfig: async () => config.digest, push: { send: (t, m) => note?.send(t, m) || false },
+    quiet: () => !!router && !router.shouldNotify({}),
+    sinks: () => [
+      ...(telegram ? [...telegram.owners].map((id) => ({ send: async (t) => !!(await telegram.send(id, t)) })) : []),
+      ...(whatsapp ? [...whatsapp.owners].map((id) => ({ send: async (t) => !!(await whatsapp.send(id, t)) })) : []),
+    ],
+  });
   // Routines: run due skills in the background. A denied or failed step is recorded and sent to your phone.
   let busy = false, lastGuard = 0;
   const timer = setInterval(async () => {
@@ -291,6 +300,7 @@ export async function createCore({ store, token, appDir = null, origin = '', fet
     busy = true;
     try {
       await triggers.tick().catch(() => {});
+      await digest.tick().catch(() => {});
       if (now().getTime() - lastGuard > 60_000) {
         lastGuard = now().getTime();
         const g = await engine.guard({ autoLock: true }).catch(() => null);
@@ -309,7 +319,7 @@ export async function createCore({ store, token, appDir = null, origin = '', fet
   timer.unref?.();
 
   return {
-    engine, server, approvals, hub, whatsapp: () => whatsapp, runs, triggers, updater, deviceServer, router: () => router,
+    engine, server, approvals, hub, digest, whatsapp: () => whatsapp, runs, triggers, updater, deviceServer, router: () => router,
     listen: (port, host = '127.0.0.1') => new Promise((r) => server.listen(port, host, () => { startChannels().catch(() => {}); r(server.address()); })),
     async close() { clearInterval(timer); telegram?.stop(); hub.denyAll('close'); deviceServer.close(); await extras?.closeBrowser();  server.closeAllConnections?.(); await new Promise((r) => server.close(r)); store.flush?.(); },
   };

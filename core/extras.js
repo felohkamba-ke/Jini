@@ -19,6 +19,7 @@ export const DEFAULT_CONFIG = {
   voice: {},              // { stt: { cmd, args, model }, tts: { cmd, args, voice } }
   twilio: { accountSid: '', from: '', ownerName: 'the owner', ownerNumber: '', essential: [], blocked: [], recording: false },
   update: { releaseUrl: '', publicKey: '' },
+  digest: { enabled: false, morningAt: '07:30', eveningAt: '18:00' }, // Jini speaks first: a morning brief and an evening check (opt in)
   quiet: null,            // { from: '22:00', to: '06:00' }
 };
 
