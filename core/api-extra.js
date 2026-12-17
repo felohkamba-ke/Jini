@@ -2,12 +2,24 @@
 // Every one needs the Core token (server.js checks that before calling this).
 
 import { DEFAULT_CONFIG } from './extras.js';
+import { syncServe } from '../src/sync.js';
 import { checkForUpdate, downloadAndVerify, Updater } from '../src/care/update.js';
 
 export function extraApi({ engine, hub, store, getConfig, setConfig, getExtras, updater, triggers, fetchImpl, pkgVersion, lockAll, deviceToken }) {
   return async function handle(req, res, url, { json, readBody }) {
     const p = url.pathname, method = req.method;
     let x;
+
+    // ----- Sync with the phone app (your notebooks only; see src/sync.js) -----
+    if (p === '/api/sync' && method === 'POST') {
+      if (engine.locked) return json(res, 423, { error: 'Jini is locked. Unlock it first.' });
+      const b = await readBody(req);
+      try {
+        const out = await syncServe(store, { changes: b.changes, since: b.since }, { now: engine.now || (() => new Date()) });
+        await engine.journal.append('sync', { received: (b.changes || []).length, sent: out.changes.length, ...out.applied }, 'owner');
+        return json(res, 200, out);
+      } catch (e) { return json(res, 400, { error: e.message }); }
+    }
 
     // ----- Care -----
     if (p === '/api/care/health' && method === 'GET') return json(res, 200, await engine.care.health());

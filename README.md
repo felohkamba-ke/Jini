@@ -100,3 +100,6 @@ Opens on **Today**: your plan for the day, promises you owe and are owed, habits
 
 ### Jini speaks first (Core, opt-in)
 Set `digest: { "enabled": true, "morningAt": "07:30", "eveningAt": "18:00" }` in Core's config. Jini then sends your day each morning and a short evening check (open promises, habits, study cards) only if something is open. Telegram and WhatsApp get the real text. The push-notification address only gets counts, never your words. Nothing is sent while locked or in quiet hours. WhatsApp only works inside its 24-hour window.
+
+### Same notebooks on your phone and in Core
+Settings, then **Sync my notebooks** (also quietly when you open Today). Per record, the newest edit wins and deletes spread. Only your notebooks travel (memories, notes, tasks, promises, money notes, habits, cards, events, sources, decisions, facts, people). Secrets, settings, rules, files and the Log never do. Devices need roughly correct clocks. Refused while Jini is locked.

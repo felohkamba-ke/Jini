@@ -60,3 +60,6 @@ Run all tests: `npm test` (169 tests). Browser checks were run with Playwright a
 | Owner button presses skip the question but keep lock, Log, Undo | verified | tests/life-engine.test.js |
 | Offline cache install (a duplicate file entry once broke it) | verified, with a test that prevents it | tests/care.test.js, real browser |
 | Not built: Android companion app, daily-life data sync between devices | not built | |
+| Sync of notebooks between phone and Core (newest wins, deletes spread, allow-listed only, locked = refused) | verified, including a real two-device browser run | tests/sync.test.js, real browser phone + Core |
+| Daily digest (morning and evening, counts only to the push address) | verified with a fake clock; real channels not tested | tests/digest.test.js |
+| Known limit: sync decides by timestamps, so a badly wrong device clock can lose an edit | known | docs |

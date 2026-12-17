@@ -7,6 +7,7 @@ import { PROVIDERS, OFFLINE_HELP } from './src/models.js';
 import { runSkill } from './src/skills.js';
 import { dueRoutines } from './src/scheduler.js';
 import { exportVault, importVault } from './src/vault.js';
+import { syncRound } from './src/sync.js';
 import { formatResult } from './src/format.js';
 import { suggestSkills } from './src/learn.js';
 import { PROFILES } from './src/profiles.js';
@@ -148,6 +149,7 @@ async function viewToday() {
     quickForm('Event', [['Title'], ['Day, e.g. tomorrow'], ['Start, e.g. 9am'], ['End, e.g. 11am']], 'event_add', ([t, d, s2, e2]) => ({ title: t, date: d, start: s2, end: e2 })),
   ];
   main.replaceChildren(...parts.filter(Boolean));
+  syncSoon();
 }
 
 // ---------- Talk ----------
@@ -338,6 +340,20 @@ async function loadCore() {
   return core;
 }
 await loadCore();
+
+// Keeps the phone's notebooks and Core's notebooks the same (newest edit wins). Quiet in the background, loud when you press the button.
+let lastSync = 0, syncing = false;
+async function syncNow() {
+  if (!core) throw new Error('Connect to Core first (Settings).');
+  if (engine.locked) throw new Error('Jini is locked. Unlock it first.');
+  syncing = true;
+  try { const r = await syncRound(store, (body) => core.call('POST', '/api/sync', body)); lastSync = Date.now(); await journal.append('sync', { sent: r.sent, received: r.received, applied: r.applied, deleted: r.deleted, rejected: r.rejected }, 'owner'); return r; }
+  finally { syncing = false; }
+}
+function syncSoon() {
+  if (!core || syncing || engine.locked || Date.now() - lastSync < 30_000) return;
+  syncNow().then((r) => { if ((r.applied || r.deleted) && tab === 'today' && !document.querySelector('main :focus')) viewToday(); }).catch(() => { lastSync = Date.now(); });
+}
 
 // ---------- Missions, skills, routines ----------
 const STATUS_TEXT = { 'awaiting-approval': 'Needs your approval', approved: 'Ready to start', running: 'Running', paused: 'Paused', done: 'Finished', cancelled: 'Cancelled' };
@@ -576,12 +592,14 @@ async function viewCare() {
   main.replaceChildren(...out);
 }
 
+let settingsNote = '';
 async function viewSettings() {
   const S = engine.settings;
   const hasKey = !!(await store.get('secret:apikey'));
   const usage = await engine.meter.today();
   const msg = h('p', { class: 'muted', role: 'status' });
   const say = (t) => { msg.textContent = t; };
+  if (settingsNote) { say(settingsNote); settingsNote = ''; }
 
   // the AI
   const provider = h('select', {}, ...Object.entries(PROVIDERS).map(([k, v]) => h('option', { value: k, selected: k === S.provider }, v.label)));
@@ -689,11 +707,13 @@ async function viewSettings() {
         const c = await loadCore();
         if (!c) return say('Add the address and token.');
         const st = await c.state();
-        say(`Connected. Core uses ${st.provider}, has ${st.pending} waiting for you and ${st.missions.length} missions.`);
+        settingsNote = `Connected. Core uses ${st.provider}, has ${st.pending} waiting for you and ${st.missions.length} missions.`;
         ctok.value = '';
+        return viewSettings();
       } catch (err) { say(err.message); }
     } }, field('Core address', curl), field('Access token', ctok), h('button', { class: 'btn', type: 'submit' }, 'Connect')),
     core ? h('div', { class: 'row' },
+      h('button', { class: 'btn small', type: 'button', onclick: async () => { try { const r = await syncNow(); say(`Synced. Sent ${r.sent}, received ${r.received}${r.applied ? `, ${r.applied} updated here` : ''}${r.deleted ? `, ${r.deleted} removed here` : ''}.${r.more ? ' There is more: press again.' : ''}`); } catch (err) { say(err.message); } } }, 'Sync my notebooks'),
       h('button', { class: 'btn small quiet', type: 'button', onclick: async () => { try { if (pass.value.length < 8) return say('Type a vault passphrase below first.'); await core.pushVault(await exportVault(store, pass.value)); say('Saved your vault to Core.'); } catch (err) { say(err.message); } } }, 'Send my vault to Core'),
       h('button', { class: 'btn small quiet', type: 'button', onclick: async () => { try { if (!confirm('Restoring replaces what is on this device. Continue?')) return; await importVault(store, await core.pullVault(), pass.value); afterRestore(); } catch (err) { say(err.message); } } }, 'Get my vault from Core')) : null,
 

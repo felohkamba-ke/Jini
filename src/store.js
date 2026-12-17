@@ -34,6 +34,10 @@ export class MemoryStore {
 }
 
 // A named group of records stored as `${name}:${id}`.
+// Every write stamps `updated` and every delete leaves a small tombstone, so two devices can later agree on what changed (see sync.js).
+let lastStamp = 0;
+export const stampNow = () => { lastStamp = Math.max(Date.now(), lastStamp + 1); return new Date(lastStamp).toISOString(); };
+
 export class Collection {
   constructor(store, name, makeId) {
     this.store = store;
@@ -47,7 +51,8 @@ export class Collection {
 
   async add(fields) {
     const id = this.makeId();
-    const item = { id, created: new Date().toISOString(), ...fields };
+    const at = stampNow();
+    const item = { id, created: at, ...fields, updated: at };
     await this.store.set(this.key(id), item);
     return item;
   }
@@ -57,20 +62,23 @@ export class Collection {
   }
 
   async put(item) {
-    await this.store.set(this.key(item.id), item);
-    return item;
+    const next = { ...item, updated: stampNow() };
+    await this.store.set(this.key(item.id), next);
+    await this.store.delete(`tomb:${this.key(item.id)}`);
+    return next;
   }
 
   async update(id, patch) {
     const cur = await this.get(id);
     if (!cur) return undefined;
-    const next = { ...cur, ...patch };
+    const next = { ...cur, ...patch, updated: stampNow() };
     await this.store.set(this.key(id), next);
     return next;
   }
 
   async remove(id) {
     await this.store.delete(this.key(id));
+    await this.store.set(`tomb:${this.key(id)}`, { key: this.key(id), at: stampNow() });
   }
 
   async all() {
