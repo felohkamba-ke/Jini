@@ -112,6 +112,33 @@ label.inline{display:flex;align-items:center;gap:.5rem}
 .top{gap:.4rem;flex-wrap:wrap}
 #lock{margin-left:auto}
 #lock.on{background:#ff8a80;color:#14304a;border-color:#ff8a80;font-weight:700}
-.status{font-weight:700}.status.ok{color:#7ff0dc}.status.warn{color:#ffd27f}.status.fail{color:#ffb4ab}
+.status{font-weight:700}.status.ok{color:#0b7a6e}.status.warn{color:#8a5a00}.status.fail{color:#b3261e}
+@media (prefers-color-scheme:dark){.status.ok{color:#7ff0dc}.status.warn{color:#ffd27f}.status.fail{color:#ffb4ab}}
 .score{font-size:2rem;font-weight:700;line-height:1}
 .banner{border:1.5px dashed #ffb4ab;padding:.6rem .8rem;margin:.6rem 0;border-radius:2px}
+
+.job .what.plain{font-weight:400;white-space:pre-wrap}
+.said{white-space:pre-wrap}
+.dayhead h2{margin-bottom:.1rem}.dayhead p{margin:0 0 .6rem}
+.card h3,.addbox h3{margin:0 0 .5rem;font-size:1rem}
+.small{font-size:.85rem}
+.item{display:flex;gap:.6rem;align-items:center;padding:.4rem 0;border-top:1px solid var(--grid)}.item:first-of-type{border-top:0}
+.item.late{border-left:4px solid var(--stop);padding-left:.5rem}
+.needs{border-color:var(--ask);border-width:2px}
+.tl{display:grid;grid-template-columns:3.4rem 1fr;gap:.35rem .6rem;align-items:stretch}
+.tl .t{font-variant-numeric:tabular-nums;color:var(--ink-2);padding-top:.35rem;font-size:.9rem}
+.blk{padding:.3rem .6rem;border-left:4px solid var(--ink-2);background:color-mix(in srgb,var(--paper) 60%,var(--sheet))}
+.blk.event{border-left-color:var(--ink);font-weight:600}
+.blk.promise{border-left-color:var(--ask)}
+.blk.break{border-left-style:dotted;opacity:.7}
+.warnbox{margin:.6rem 0 0;padding:.5rem .7rem;border:1.5px dashed var(--ask)}
+.nums{display:grid;grid-template-columns:repeat(3,1fr);gap:.5rem;margin-bottom:.3rem}
+.big{font-size:1.35rem;font-weight:700;font-variant-numeric:tabular-nums}.big.neg{color:var(--stop)}
+.bud{margin:.5rem 0}.bud .head{display:flex;justify-content:space-between}
+.bar{height:.55rem;background:var(--grid);margin-top:.2rem}.bar i{display:block;height:100%;background:var(--go)}
+.bar.close i{background:var(--ask)}.bar.over i{background:var(--stop)}
+.q{font-size:1.1rem;font-weight:600;margin:.2rem 0 .6rem}.a{padding:.5rem .7rem;border-left:4px solid var(--go);background:var(--paper);margin:.2rem 0 .6rem}
+.addbox{margin:1rem 0}
+details.add{padding:0}
+details.add summary{cursor:pointer;padding:.7rem .8rem;font-weight:600;min-height:2.75rem}
+details.add form{padding:0 .8rem .8rem}

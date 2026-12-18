@@ -104,12 +104,14 @@ function show(next) {
     else b.removeAttribute('aria-current');
   }
   views()[tab]();
+  main.scrollTo(0, 0);
 }
 $('#tabs').addEventListener('click', (e) => e.target.dataset.tab && show(e.target.dataset.tab));
 
 
 // ---------- Today ----------
 let cardShown = null;
+const addDaysStr = (iso, n) => { const [y, m, d] = iso.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
 async function lifeCall(name, args) {
   const r = await agent.callTool(name, args, { source: 'owner-ui', owner: true });
   if (r.ok === false || r.denied) alert(r.denied ? 'Okay, I did not do that.' : String(r.content || 'That did not work.').replace(/^<[^>]+>\s*|\s*<\/[^>]+>$/g, ''));
@@ -117,38 +119,67 @@ async function lifeCall(name, args) {
 }
 function quickForm(title, fields, name, build, hint) {
   const inputs = fields.map(([label, attrs]) => h('input', { type: 'text', 'aria-label': label, placeholder: label, ...attrs }));
-  return h('form', { class: 'card', onsubmit: async (e) => {
-    e.preventDefault();
-    const vals = inputs.map((i) => i.value.trim());
-    if (!vals[0]) return;
-    const r = await lifeCall(name, build(vals));
-    if (r.ok !== false && !r.denied) viewToday();
-  } }, h('div', { class: 'head' }, h('strong', {}, title), hint ? h('span', { class: 'muted' }, hint) : null), h('div', { class: 'stack' }, ...inputs), h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'submit' }, 'Save')));
+  return h('details', { class: 'card add' }, h('summary', {}, title, hint ? h('span', { class: 'muted' }, ' ' + hint) : null),
+    h('form', { onsubmit: async (e) => {
+      e.preventDefault();
+      const vals = inputs.map((i) => i.value.trim());
+      if (!vals[0]) return;
+      const r = await lifeCall(name, build(vals));
+      if (r.ok !== false && !r.denied) viewToday();
+    } }, h('div', { class: 'stack' }, ...inputs), h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'submit' }, 'Save'))));
 }
+const DAYNAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHNAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const niceDate = (iso) => { const [y, m, d] = iso.split('-').map(Number); return `${DAYNAMES[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]} ${d} ${MONTHNAMES[m - 1]}`; };
+const money = (n) => Number(n).toLocaleString('en', { maximumFractionDigits: 2 });
+
 async function viewToday() {
-  main.replaceChildren(h('h2', {}, 'Today'), h('p', { class: 'muted' }, 'Working out your day...'));
-  const text = await engine.life.brief();
-  const habits = await engine.life.habits.status();
-  const due = await engine.life.study.due({ limit: 1 });
-  const cardBox = h('div', { class: 'card' });
+  const life = engine.life, today = life.commitments.today();
+  const [plan, nudges, habits, due, sum, debts, events] = await Promise.all([life.planFor(today), life.commitments.nudges(2), life.habits.status(), life.study.due({ limit: 1 }), life.money.summary(), life.money.debtSummary(), life.events.all()]);
+  const upcoming = events.filter((e) => e.date > today && e.date <= addDaysStr(today, 3)).sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+  const needs = [...nudges.overdue, ...nudges.today];
+  const open = needs.length + habits.filter((x) => !x.doneToday).length + due.length;
+  const parts = [];
+  parts.push(h('header', { class: 'dayhead' }, h('h2', {}, niceDate(today)), h('p', { class: 'muted' }, open ? `${open} thing${open > 1 ? 's' : ''} for you today.` : 'Nothing is waiting for you.')));
+
+  if (needs.length) parts.push(h('section', { class: 'card needs' }, h('h3', {}, 'Promises to keep'),
+    ...needs.map((c) => h('div', { class: 'item' + (c.days < 0 ? ' late' : '') },
+      h('div', { class: 'grow' }, h('div', {}, c.direction === 'i-owe' ? `${c.who ? 'To ' + c.who + ': ' : ''}${c.text}` : `${c.who || 'Someone'} owes you: ${c.text}`), h('div', { class: 'muted small' }, c.days < 0 ? `Late by ${-c.days} day${c.days < -1 ? 's' : ''}` : 'Due today')),
+      h('button', { class: 'btn small', type: 'button', onclick: async () => { await lifeCall('promise_done', { id: c.id, outcome: 'done' }); viewToday(); } }, 'Done')))));
+
+  const rows = [];
+  for (const b of plan.blocks) rows.push(h('div', { class: 't' }, b.from), h('div', { class: `blk ${b.kind}` }, h('div', {}, b.title), h('div', { class: 'muted small' }, `until ${b.to}`)));
+  parts.push(h('section', { class: 'card' }, h('h3', {}, 'Your day'), rows.length ? h('div', { class: 'tl' }, ...rows) : h('p', { class: 'muted' }, 'Nothing planned. Add a task in Things, or an event below.'),
+    plan.unscheduled.length ? h('div', { class: 'warnbox' }, h('strong', {}, 'Does not fit today'), ...plan.unscheduled.map((u) => h('div', {}, `${u.title} (${u.left || u.minutes} min)`))) : null,
+    h('p', { class: 'muted small' }, `${Math.round(plan.plannedMinutes / 6) / 10} h of work planned, ${Math.round(plan.freeMinutes / 6) / 10} h free.`)));
+
+  if (upcoming.length) parts.push(h('section', { class: 'card' }, h('h3', {}, 'Coming up'), ...upcoming.map((e) => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('div', {}, e.title), h('div', { class: 'muted small' }, `${niceDate(e.date)}, ${e.start} to ${e.end}`))))));
+
+  if (habits.length) parts.push(h('section', { class: 'card' }, h('h3', {}, 'Habits'), ...habits.map((x) => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('div', {}, x.name), h('div', { class: 'muted small' }, `Streak ${x.current} (best ${x.best}). ${x.last7} of the last 7 days.`)),
+    h('button', { class: 'btn small' + (x.doneToday ? ' quiet' : ''), type: 'button', disabled: x.doneToday, onclick: async () => { await lifeCall('habit_check', { name: x.id }); viewToday(); } }, x.doneToday ? 'Done' : 'Tick')))));
+
+  const cardBox = h('section', { class: 'card' }, h('h3', {}, 'Study'));
   if (due.length) {
     const c = due[0];
-    cardBox.append(h('div', { class: 'head' }, h('strong', {}, 'Study card'), h('span', { class: 'muted' }, c.deck)), h('p', {}, c.front));
-    if (cardShown === c.id) {
-      cardBox.append(h('p', {}, h('strong', {}, c.back)), h('div', { class: 'row' }, ...[['Again', 1], ['Hard', 3], ['Good', 4], ['Easy', 5]].map(([label, q]) =>
-        h('button', { class: 'btn small', type: 'button', onclick: async () => { await lifeCall('card_grade', { id: c.id, quality: q }); cardShown = null; viewToday(); } }, label))));
-    } else cardBox.append(h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'button', onclick: () => { cardShown = c.id; viewToday(); } }, 'Show answer')));
-  } else cardBox.append(h('strong', {}, 'Study cards'), h('p', { class: 'muted' }, 'Nothing due. Add cards in Talk: "card add".'));
-  const parts = [h('h2', {}, 'Today'),
-    h('div', { class: 'card' }, h('pre', { class: 'brief' }, text)),
-    habits.length ? h('div', { class: 'card' }, h('strong', {}, 'Habits'), ...habits.map((x) => h('div', { class: 'row' }, h('span', { class: 'grow' }, `${x.name} (streak ${x.current})`),
-      h('button', { class: 'btn small', type: 'button', disabled: x.doneToday, onclick: async () => { await lifeCall('habit_check', { name: x.id }); viewToday(); } }, x.doneToday ? 'Done' : 'Tick')))) : null,
-    cardBox,
-    quickForm('Spent or received', [['Amount, e.g. 500'], ['What for (food, fees, salary)']], 'money_add', ([a, c]) => ({ kind: /^(salary|income|pay)/i.test(c) ? 'income' : 'expense', amount: Number(a.replace(/,/g, '')), category: c || 'other' }), 'words like salary count as income'),
-    quickForm('Promise', [['What was promised'], ['To whom'], ['By when, e.g. friday']], 'promise_add', ([t, w, d]) => ({ text: t, who: w, ...(d ? { due: d } : {}) })),
-    quickForm('Event', [['Title'], ['Day, e.g. tomorrow'], ['Start, e.g. 9am'], ['End, e.g. 11am']], 'event_add', ([t, d, s2, e2]) => ({ title: t, date: d, start: s2, end: e2 })),
-  ];
-  main.replaceChildren(...parts.filter(Boolean));
+    cardBox.append(h('p', { class: 'muted small' }, c.deck), h('p', { class: 'q' }, c.front));
+    if (cardShown === c.id) cardBox.append(h('p', { class: 'a' }, c.back), h('div', { class: 'row' }, ...[['Again', 1], ['Hard', 3], ['Good', 4], ['Easy', 5]].map(([label, q]) =>
+      h('button', { class: 'btn small', type: 'button', onclick: async () => { await lifeCall('card_grade', { id: c.id, quality: q }); cardShown = null; viewToday(); } }, label))));
+    else cardBox.append(h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'button', onclick: () => { cardShown = c.id; viewToday(); } }, 'Show answer')));
+  } else cardBox.append(h('p', { class: 'muted' }, 'No cards due. Add some in Talk, for example: card add.'));
+  parts.push(cardBox);
+
+  const owed = debts.theyOweTotal, owe = debts.iOweTotal;
+  parts.push(h('section', { class: 'card' }, h('h3', {}, `Money in ${MONTHNAMES[Number(sum.month.slice(5)) - 1]}`),
+    h('div', { class: 'nums' }, ...[['In', sum.income], ['Out', sum.spent], ['Left', sum.left]].map(([k, v]) => h('div', {}, h('div', { class: 'muted small' }, k), h('div', { class: 'big' + (k === 'Left' && v < 0 ? ' neg' : '') }, money(v))))),
+    h('p', { class: 'muted small' }, sum.currency + (sum.projectedMonthSpend ? `. At this pace you will spend about ${money(sum.projectedMonthSpend)} by month end.` : '')),
+    ...sum.budgets.map((b) => h('div', { class: 'bud' }, h('div', { class: 'head' }, h('span', {}, b.category), h('span', { class: 'muted small' }, `${money(b.spent)} of ${money(b.limit)}`)), h('div', { class: `bar ${b.state}`, role: 'img', 'aria-label': `${b.percent}% used` }, h('i', { style: `width:${Math.min(100, b.percent)}%` })))),
+    owed || owe ? h('p', { class: 'small' }, [owed ? `Owed to you: ${money(owed)}` : '', owe ? `You owe: ${money(owe)}` : ''].filter(Boolean).join('. ') + '.') : null));
+
+  parts.push(h('section', { class: 'addbox' }, h('h3', {}, 'Add something'),
+    quickForm('Spent or received money', [['Amount, e.g. 500'], ['What for (salary counts as income)']], 'money_add', ([a2, c]) => ({ kind: /^(salary|income|pay)/i.test(c) ? 'income' : 'expense', amount: Number(a2.replace(/,/g, '')), category: c || 'other' }), '(salary counts as income)'),
+    quickForm('A promise', [['What was promised'], ['To whom'], ['By when, e.g. friday']], 'promise_add', ([t, w, d]) => ({ text: t, who: w, ...(d ? { due: d } : {}) })),
+    quickForm('An event', [['Title'], ['Day, e.g. tomorrow'], ['Start, e.g. 9am'], ['End, e.g. 11am']], 'event_add', ([t, d, s2, e2]) => ({ title: t, date: d, start: s2, end: e2 }))));
+  main.replaceChildren(...parts);
   syncSoon();
 }
 
@@ -239,6 +270,7 @@ async function converse(text, box, sendBtn) {
   } finally {
     busy = false; sendBtn.disabled = false;
     agent.onEvent = () => {};
+    checkSeal().catch(() => {});
   }
 }
 
@@ -281,19 +313,21 @@ async function viewLog() {
       const risk = e.kind === 'tool.proposed' ? e.data.risk : '';
       return h('div', { class: `job ${risk}` }, h('div', { class: 'body' },
         h('div', { class: 'head' }, h('span', {}, KIND_TEXT[e.kind] || e.kind), h('span', {}, `#${e.seq} ${when(e.ts)}`)),
-        h('div', { class: 'what' }, summary(e)),
+        h('div', { class: 'what' + (e.kind === 'user.msg' || e.kind === 'assistant.msg' ? ' plain' : '') }, summary(e)),
         e.kind === 'tool.result' && e.data.undo ? h('div', { class: 'row' },
           undone.has(e.seq) ? h('span', { class: 'stamp undone' }, 'Undone') : h('button', { class: 'btn small quiet', type: 'button', onclick: () => undoSeq(e.seq) }, 'Undo')) : null));
     }) : [h('p', {}, 'Nothing here yet. Talk to Jini and every action will appear.')]));
 }
 
-$('#seal').addEventListener('click', async () => {
+async function checkSeal() {
   const r = await journal.verify();
   const el = $('#seal');
   el.className = 'seal ' + (r.ok ? 'ok' : 'bad');
-  el.textContent = r.ok ? `Log intact (${r.count})` : `Log changed at #${r.at}`;
-  el.title = r.ok ? '' : r.reason;
-});
+  el.textContent = r.ok ? 'Log OK' : `Log changed at #${r.at}`;
+  el.title = r.ok ? `The Log is intact (${r.count} entries). Tap to check again.` : r.reason;
+}
+$('#seal').addEventListener('click', checkSeal);
+checkSeal().catch(() => {});
 
 // ---------- Things ----------
 let thingsTab = 'tasks';
@@ -653,6 +687,7 @@ async function viewSettings() {
         say('Saved. Your key stays on this device and is never in a vault file unless you choose.');
       } catch (err) { say(err.message); }
     } }, field('Provider', provider), field('Address (only if different)', base), field('Model name', model), field('API key', key), h('button', { class: 'btn', type: 'submit' }, 'Save')),
+    h('p', { class: 'muted' }, 'Not sure which? Groq or OpenRouter are the easiest: make a free key on their website, choose the provider, paste the key, type a model name, press Save. docs/START-HERE.md has every step.'),
     h('p', { class: 'muted' }, 'Your messages go to the provider you pick. With Offline selected, nothing leaves this device. A web page can only reach Ollama or LM Studio on this same device (localhost) or over https.'),
 
     h('h2', {}, 'When Jini asks first'),

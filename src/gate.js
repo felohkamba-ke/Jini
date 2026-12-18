@@ -10,8 +10,8 @@
 
 export const MODES = {
   strict: 'Ask before every action',
-  ask: 'Ask before changes and anything that leaves this device',
-  trusted: 'Run reads and local changes; ask before anything that leaves this device',
+  ask: 'Ask before changes and sending out',
+  trusted: 'Only ask before sending out',
 };
 
 export class Gate {

@@ -235,15 +235,29 @@ export class AnthropicModel {
 // ---------------------------------------------------------------------------------------
 
 export const OFFLINE_HELP = [
-  'I am in offline mode, so I understand these commands:',
-  '• remember <fact>   • what do you remember about <topic>',
-  '• note: <text>   • find notes <words>',
-  '• task: <title>   • list tasks   • done <words from title>',
-  '• calc <sum>   • what time is it   • /morning-brief',
-  '• my day   • plan tomorrow   • spent 500 on lunch   • my money   • who owes',
-  '• promise to Amina: send CV by friday   • habit done reading   • review',
-  '• convert 60 mph to km/h   • tyre 205/55R16',
-  'Add a model in Settings for open-ended help.',
+  'I am in offline mode, so I understand these commands.',
+  '',
+  'Notes and tasks',
+  '- remember <fact>',
+  '- what do you remember about <topic>',
+  '- note: <text>  /  find notes <words>',
+  '- task: <title>  /  list tasks  /  done <words>',
+  '',
+  'Your day',
+  '- my day  /  plan tomorrow',
+  '- promise to Amina: send CV by friday  /  promises',
+  '- habit add <name>  /  habit done <name>  /  habits',
+  '- review (study cards)',
+  '',
+  'Money',
+  '- spent 500 on lunch  /  received 20000 from salary',
+  '- my money  /  who owes',
+  '',
+  'Quick answers',
+  '- calc <sum>  /  what time is it',
+  '- convert 60 mph to km/h  /  tyre 205/55R16',
+  '',
+  'Add an AI in Settings for open-ended help.',
 ].join('\n');
 
 export class OfflineModel {
