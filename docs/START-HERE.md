@@ -49,7 +49,12 @@ Go to **Talk** and type each line exactly. When a box asks "Allow once / Deny", 
 ## Part 5 (optional). Run Jini Core on your phone with Termux
 Core lets Jini work in the background and unlocks Telegram, WhatsApp, the daily messages and file tools.
 1. Install **Termux** from **F-Droid** (not the Play Store; that one is old).
-2. Open Termux and type, one line at a time, pressing Enter after each:
+2. **Easy way (one line):** open Termux, type this and press Enter. It installs everything, adds a `jini` command and starts Core:
+   - `curl -fsSL https://raw.githubusercontent.com/felohkamba-ke/Jini/main/scripts/termux-install.sh | sh`
+
+   Later, start Core any time with `jini start`, see the token with `jini token`, and update with `jini update`. If you used the easy way, skip the manual lines below and go to step 3.
+
+   **Manual way** (if the easy way fails), one line at a time, pressing Enter after each:
    - `pkg update -y && pkg upgrade -y`
    - `pkg install -y nodejs git`
    - `node -v` (must show v22 or higher)
