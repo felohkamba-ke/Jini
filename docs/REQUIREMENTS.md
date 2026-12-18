@@ -63,3 +63,11 @@ Run all tests: `npm test` (169 tests). Browser checks were run with Playwright a
 | Sync of notebooks between phone and Core (newest wins, deletes spread, allow-listed only, locked = refused) | verified, including a real two-device browser run | tests/sync.test.js, real browser phone + Core |
 | Daily digest (morning and evening, counts only to the push address) | verified with a fake clock; real channels not tested | tests/digest.test.js |
 | Known limit: sync decides by timestamps, so a badly wrong device clock can lose an edit | known | docs |
+
+## v0.4.1 additions
+| Requirement | State | Evidence |
+|---|---|---|
+| AI connections retry busy or temporary failures (up to 2 times, waits capped at 8 s), never retry a bad key, show plain error words | verified with fake services | tests/model-resilience.test.js |
+| "Test the connection" button in Settings | verified with fake services; real providers tested only by the owner's own use | tests/model-resilience.test.js |
+| Reading text PDFs in Core (`doc_read`): compressed pages, special-character fonts, page order, scans and passwords reported plainly, decompression-bomb guard | verified with PDFs made by LibreOffice and qpdf and with hand-built ones | tests/pdf.test.js |
+| Known limit: scanned PDFs (pictures of text) cannot be read yet; unusual fonts can come out garbled | known | docs |
