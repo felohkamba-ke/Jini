@@ -101,6 +101,23 @@ export async function createEngine({ store, fetchImpl: rawFetch, askOwner, now =
       agent.setModel(inner instanceof OfflineModel ? inner : new MeteredModel(inner, meter, engine.settings));
     },
 
+    // Send one tiny message to check the AI connection. Never throws: returns plain words.
+    async testModel() {
+      if (engine.settings.provider === 'offline') return { ok: true, message: 'Offline mode needs no connection. Pick a provider above to use a real AI.' };
+      try {
+        const apiKey = (await store.get('secret:apikey')) || '';
+        const m = createModel({ provider: engine.settings.provider, baseUrl: engine.settings.baseUrl, model: engine.settings.model, apiKey }, fetchImpl);
+        const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 25000);
+        try {
+          const r = await m.chat({ messages: [{ role: 'user', content: 'Reply with the single word: ok' }], tools: [], signal: ctl.signal });
+          if (!String(r.content || '').trim()) return { ok: false, message: 'The AI answered with nothing. Try another model name.' };
+          return { ok: true, message: 'Connected. The AI answered.' };
+        } finally { clearTimeout(t); }
+      } catch (e) {
+        return { ok: false, message: e?.name === 'AbortError' ? 'The AI took too long (25 seconds). Check the address and your internet.' : String(e.message || e) };
+      }
+    },
+
     // Apply changed settings without a restart.
     // All or nothing: a bad value changes nothing (a rejected rule must never wipe your other rules).
     async applySettings(patch) {

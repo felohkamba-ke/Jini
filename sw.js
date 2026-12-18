@@ -3,7 +3,7 @@
 // - A verified update is staged in "jini-app-<version>" by the page. A tiny pointer (jini-pointer) says which cache to serve.
 //   The page only moves the pointer when the owner says yes, and moves it back if the new version fails its checks.
 // Model calls and anything not on this site always go to the network.
-const BASE = 'jini-base-0.4.0';
+const BASE = 'jini-base-0.4.1';
 const POINTER = 'jini-pointer';
 const FILES = ['./',
   'index.html',

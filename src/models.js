@@ -20,13 +20,51 @@ export const PROVIDERS = {
   custom: { label: 'Other (OpenAI-compatible address)', baseUrl: '', needsKey: false },
 };
 
-async function postJson(url, headers, body, signal, fetchImpl) {
-  const res = await fetchImpl(url, {
+// Turn a service error into plain words the person can act on.
+export function friendlyModelError(status, message = '') {
+  const m = String(message || '').slice(0, 200);
+  if (status === 401 || status === 403) return `The AI service refused the key (${status}). Check the key in Settings: no spaces, and it is for the provider you picked. ${m}`.trim();
+  if (status === 404) return `The AI service does not know that model or address (404). Check the model name and the address in Settings. ${m}`.trim();
+  if (status === 429) return `The AI service says you are asking too fast or have used up the free allowance (429). Wait a minute and try again, or pick another model. ${m}`.trim();
+  if (status === 402) return `The AI service says the account needs credit (402). ${m}`.trim();
+  if (status >= 500) return `The AI service had a problem on its side (${status}). Try again in a moment. ${m}`.trim();
+  return `Model service said ${status}: ${m}`;
+}
+
+const RETRY_STATUS = new Set([429, 500, 502, 503, 504]);
+const defaultSleep = (ms, signal) => new Promise((resolve, reject) => {
+  const t = setTimeout(resolve, ms);
+  signal?.addEventListener?.('abort', () => { clearTimeout(t); reject(new Error('Stopped.')); }, { once: true });
+});
+
+// One request with up to 2 polite retries on busy/temporary failures (never after the answer starts).
+async function send(url, init, fetchImpl, sleep = defaultSleep, tries = 3) {
+  let last;
+  for (let i = 0; i < tries; i++) {
+    try {
+      const res = await fetchImpl(url, init);
+      if (!RETRY_STATUS.has(res.status) || i === tries - 1) return res;
+      const ra = Number(res.headers?.get?.('retry-after'));
+      last = res;
+      await sleep(Math.min(Number.isFinite(ra) && ra > 0 ? ra * 1000 : 800 * 2 ** i, 8000), init.signal);
+    } catch (e) {
+      if (init.signal?.aborted || e?.name === 'AbortError' || i === tries - 1) {
+        if (init.signal?.aborted || e?.name === 'AbortError') throw e;
+        throw new Error('Could not reach the AI service. Check the internet and the address in Settings.');
+      }
+      await sleep(800 * 2 ** i, init.signal);
+    }
+  }
+  return last;
+}
+
+async function postJson(url, headers, body, signal, fetchImpl, sleep) {
+  const res = await send(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify(body),
     signal,
-  });
+  }, fetchImpl, sleep);
   const text = await res.text();
   let json;
   try {
@@ -36,24 +74,24 @@ async function postJson(url, headers, body, signal, fetchImpl) {
   }
   if (!res.ok) {
     const msg = json?.error?.message || json?.message || text.slice(0, 200) || res.statusText;
-    throw new Error(`Model service said ${res.status}: ${msg}`);
+    throw new Error(friendlyModelError(res.status, msg));
   }
   if (!json) throw new Error('Model service sent something that is not JSON.');
   return json;
 }
 
-async function postStream(url, headers, body, signal, fetchImpl) {
-  const res = await fetchImpl(url, {
+async function postStream(url, headers, body, signal, fetchImpl, sleep) {
+  const res = await send(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify({ ...body, stream: true }),
     signal,
-  });
+  }, fetchImpl, sleep);
   if (!res.ok) {
     const text = await res.text();
     let j;
     try { j = JSON.parse(text); } catch { j = null; }
-    throw new Error(`Model service said ${res.status}: ${j?.error?.message || j?.message || text.slice(0, 200) || res.statusText}`);
+    throw new Error(friendlyModelError(res.status, j?.error?.message || j?.message || text.slice(0, 200) || res.statusText));
   }
   if (!res.body) throw new Error('Model service did not stream.');
   return res.body;
@@ -69,10 +107,10 @@ function parseArgs(raw) {
 }
 
 export class OpenAICompatible {
-  constructor({ baseUrl, apiKey = '', model, fetchImpl = (...a) => globalThis.fetch(...a) }) {
+  constructor({ baseUrl, apiKey = '', model, fetchImpl = (...a) => globalThis.fetch(...a), sleep }) {
     if (!baseUrl) throw new Error('Add the model service address in Settings.');
     if (!model) throw new Error('Add a model name in Settings.');
-    Object.assign(this, { baseUrl: baseUrl.replace(/\/+$/, ''), apiKey, model, fetchImpl });
+    Object.assign(this, { baseUrl: baseUrl.replace(/\/+$/, ''), apiKey, model, fetchImpl, sleep });
   }
 
   toWire(messages) {
@@ -103,7 +141,7 @@ export class OpenAICompatible {
     };
     const headers = this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {};
     if (onText) return this.stream(`${this.baseUrl}/chat/completions`, headers, body, signal, onText);
-    const json = await postJson(`${this.baseUrl}/chat/completions`, headers, body, signal, this.fetchImpl);
+    const json = await postJson(`${this.baseUrl}/chat/completions`, headers, body, signal, this.fetchImpl, this.sleep);
     const msg = json.choices?.[0]?.message;
     if (!msg) throw new Error('Model service sent no answer.');
     return {
@@ -118,7 +156,7 @@ export class OpenAICompatible {
   }
 
   async stream(url, headers, body, signal, onText) {
-    const res = await postStream(url, headers, { ...body, stream_options: { include_usage: true } }, signal, this.fetchImpl);
+    const res = await postStream(url, headers, { ...body, stream_options: { include_usage: true } }, signal, this.fetchImpl, this.sleep);
     let content = '';
     let usage;
     const calls = [];
@@ -146,10 +184,10 @@ export class OpenAICompatible {
 }
 
 export class AnthropicModel {
-  constructor({ baseUrl = PROVIDERS.anthropic.baseUrl, apiKey, model, fetchImpl = (...a) => globalThis.fetch(...a) }) {
+  constructor({ baseUrl = PROVIDERS.anthropic.baseUrl, apiKey, model, fetchImpl = (...a) => globalThis.fetch(...a), sleep }) {
     if (!apiKey) throw new Error('Add your Anthropic key in Settings.');
     if (!model) throw new Error('Add a model name in Settings.');
-    Object.assign(this, { baseUrl: baseUrl.replace(/\/+$/, ''), apiKey, model, fetchImpl });
+    Object.assign(this, { baseUrl: baseUrl.replace(/\/+$/, ''), apiKey, model, fetchImpl, sleep });
   }
 
   toWire(messages) {
@@ -192,7 +230,7 @@ export class AnthropicModel {
       'anthropic-dangerous-direct-browser-access': 'true',
     };
     if (onText) return this.stream(`${this.baseUrl}/messages`, headers, body, signal, onText);
-    const json = await postJson(`${this.baseUrl}/messages`, headers, body, signal, this.fetchImpl);
+    const json = await postJson(`${this.baseUrl}/messages`, headers, body, signal, this.fetchImpl, this.sleep);
     const blocks = json.content || [];
     return {
       content: blocks.filter((b) => b.type === 'text').map((b) => b.text).join(''),
@@ -204,7 +242,7 @@ export class AnthropicModel {
   }
 
   async stream(url, headers, body, signal, onText) {
-    const res = await postStream(url, headers, body, signal, this.fetchImpl);
+    const res = await postStream(url, headers, body, signal, this.fetchImpl, this.sleep);
     const blocks = [];
     const usage = { inTok: 0, outTok: 0 };
     for await (const { data } of parseSSE(res)) {
@@ -323,10 +361,10 @@ export class OfflineModel {
   }
 }
 
-export function createModel(config, fetchImpl) {
+export function createModel(config, fetchImpl, sleep) {
   const { provider = 'offline', baseUrl, apiKey, model } = config || {};
   if (provider === 'offline') return new OfflineModel();
-  if (provider === 'anthropic') return new AnthropicModel({ baseUrl: baseUrl || undefined, apiKey, model, fetchImpl });
+  if (provider === 'anthropic') return new AnthropicModel({ baseUrl: baseUrl || undefined, apiKey, model, fetchImpl, sleep });
   const url = baseUrl || PROVIDERS[provider]?.baseUrl;
-  return new OpenAICompatible({ baseUrl: url, apiKey, model, fetchImpl });
+  return new OpenAICompatible({ baseUrl: url, apiKey, model, fetchImpl, sleep });
 }

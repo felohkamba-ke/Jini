@@ -280,8 +280,8 @@ test('anthropic adapter: system split, tool_use and grouped tool_result blocks',
 
 test('adapters: service errors become plain messages', async () => {
   const fetchImpl = async () => ({ ok: false, status: 429, statusText: 'x', text: async () => '{"error":{"message":"slow down"}}' });
-  const m = new OpenAICompatible({ baseUrl: 'https://x.test', model: 'm', fetchImpl });
-  await assert.rejects(m.chat({ messages: [{ role: 'user', content: 'a' }], tools: [] }), /429: slow down/);
+  const m = new OpenAICompatible({ baseUrl: 'https://x.test', model: 'm', fetchImpl, sleep: async () => {} });
+  await assert.rejects(m.chat({ messages: [{ role: 'user', content: 'a' }], tools: [] }), /too fast.*slow down/);
   assert.throws(() => createModel({ provider: 'openai', apiKey: 'k' }), /model name/);
   assert.throws(() => createModel({ provider: 'custom', model: 'm' }), /address/);
   assert.ok(createModel({ provider: 'offline' }) instanceof OfflineModel);

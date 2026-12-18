@@ -67,7 +67,7 @@ test('anthropic streaming: text, tool_use json pieces and usage', async () => {
 
 test('streaming: a failed request gives a plain error', async () => {
   const m = new OpenAICompatible({ baseUrl: 'https://x.test', model: 'm', fetchImpl: async () => ({ ok: false, status: 401, text: async () => '{"error":{"message":"bad key"}}' }) });
-  await assert.rejects(m.chat({ messages: [], tools: [], onText: () => {} }), /401: bad key/);
+  await assert.rejects(m.chat({ messages: [], tools: [], onText: () => {} }), /refused the key.*bad key/);
 });
 
 test('redact: known key shapes, labelled secrets and exact values', () => {

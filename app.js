@@ -686,7 +686,7 @@ async function viewSettings() {
         await saveSettings(); key.value = '';
         say('Saved. Your key stays on this device and is never in a vault file unless you choose.');
       } catch (err) { say(err.message); }
-    } }, field('Provider', provider), field('Address (only if different)', base), field('Model name', model), field('API key', key), h('button', { class: 'btn', type: 'submit' }, 'Save')),
+    } }, field('Provider', provider), field('Address (only if different)', base), field('Model name', model), field('API key', key), h('button', { class: 'btn', type: 'submit' }, 'Save'), h('button', { class: 'btn quiet', type: 'button', onclick: async (ev) => { ev.target.disabled = true; say('Testing...'); const r = await engine.testModel(); say(r.message); ev.target.disabled = false; } }, 'Test the connection')),
     h('p', { class: 'muted' }, 'Not sure which? Groq or OpenRouter are the easiest: make a free key on their website, choose the provider, paste the key, type a model name, press Save. docs/START-HERE.md has every step.'),
     h('p', { class: 'muted' }, 'Your messages go to the provider you pick. With Offline selected, nothing leaves this device. A web page can only reach Ollama or LM Studio on this same device (localhost) or over https.'),
 
